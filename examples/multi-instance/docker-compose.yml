@@ -3,7 +3,7 @@
 #   cp ../../.env.example .env    # set ADMIN_PASSWORD (used by both)
 #   docker compose up -d
 #
-# Before the image is published, append the repository's build overlay:
+# To build from source, append the repository's build overlay:
 #   docker compose -f docker-compose.yml -f ../../docker-compose.build.yml up -d --build
 #
 # Game ports must be at least two apart: each server reserves GAME_PORT+1 for the

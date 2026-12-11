@@ -1,8 +1,8 @@
 # Conan Exiles Legacy — paste-ready Portainer stack (Docker Standalone only).
-# Setup steps are in the repository README, under "Quick start".
+# Setup steps are in the README, under "Portainer".
 #
-# The image is not published yet. Until it is, use the build-from-repository
-# stack in this folder instead (Stacks -> Repository -> deploy/portainer/stack.build.yml).
+# `latest` is the moving release tag. Pin a version tag such as :1.0.0-rc.1 for a
+# reproducible deployment, or keep :latest to follow releases automatically.
 #
 # Do not publish port 25575 unless you have enabled RCON with a strong password
 # and restricted it to a private network.

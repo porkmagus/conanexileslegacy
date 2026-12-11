@@ -14,10 +14,10 @@ and who has to decide the difference.
 | Documentation links, identity strings, Portainer/README equality | static | green |
 | `.env.example` drift against the runtime | static | green |
 | Workflow structure (no `pull_request_target`, no input interpolation into shell) | static | green |
-| Unit tests (140, Python 3.12) | `unit` | green |
+| Unit tests (248, Python 3.12) | `unit` | green |
 | Release-promotion dry run against a local registry | `release-logic` | green |
 | Image build (`linux/amd64`) | `image` | green on a native amd64 runner |
-| Container integration suite (26 checks) | `image` | green |
+| Container integration suite (31 checks) | `image` | green |
 | Advisory vulnerability scan | `image` | green (advisory) |
 | Entrypoint / Compose smoke | `compose-smoke` | green |
 
@@ -65,6 +65,26 @@ environment, not by code.
 3. **Pin the Portainer stack to a version or leave `latest`?** The shipped file
    uses `latest`; a pinned tag is safer for a fleet and requires a manual bump
    per release.
+
+## v1.1 gates
+
+The v1.1 runtime adds collection resolution, maintenance planning and optional
+notifications. These gates are separate from the v1.0 native run; none of them
+inherits a v1.0 waiver.
+
+| ID | Gate | Status | Evidence |
+| --- | --- | --- | --- |
+| V1 | Public collection resolves with reference order | ✅ | live `3051482503`: 23 children, 21 usable, 2 unavailable, `sortorder` preserved, cached resolution, `MOD_IDS` equivalent printed |
+| V2 | Collection-backed server with real Known Legacy mods, client joins | ❌ not run | needs a disposable AMD64 host + Legacy client and a full Steam download |
+| V3 | Scheduled restart with players online | ◐ | covered by unit tests with a fake clock; not yet run on a live server |
+| V4 | Deferred and forced policy on a live server | ◐ | unit-tested decision matrix; not yet run live |
+| V5 | Discord manual opt-in | ❌ not run | no real webhook is committed or used in CI; `notify test` is a dry run by default |
+| V6 | v1.0 → v1.1 migration on a disposable copy | ◐ | old config parses identically (unit); a real volume copy is still to be run |
+| V7 | README/Portainer paste test | ✅ | Compose validation + docs checker; no `.env` required for the pasted stack |
+| V8 | Image smoke on a native AMD64 host | ✅ | image built and the integration suite run on server2; see the v1.1 evidence log |
+
+None of the partial gates may be carried into release notes as a pass. The
+owner decides whether to publish with V2/V5 open.
 
 ## Release process
 

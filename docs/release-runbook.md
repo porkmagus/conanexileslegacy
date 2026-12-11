@@ -134,10 +134,12 @@ Use [release-notes-template.md](release-notes-template.md). Include:
 
 ## 7. After publication
 
-- Switch the README status block from "not published yet" to the current release,
-  and make "docker compose up -d" the only quick-start command.
-- Update `deploy/portainer/stack.yml` and `docs/` examples if the documented tag
-  should be pinned instead of `latest`.
+- Update the README release status block, the version badge and the "v1.1"
+  markers; the follow-up checklist is in
+  [development/v1.1-release-handoff.md](development/v1.1-release-handoff.md).
+- Keep `latest` a valid, moving tag with the **Retag latest** workflow when you
+  want new users to get the current tested digest without a version number. It
+  copies the digest; it never builds or moves a stable version tag.
 - Re-run the anonymous pull test one final time against `X.Y.Z` and `latest`.
 - Keep the candidate digest in the release notes so a future reader can prove
   that `latest` and `X.Y.Z` are the same bytes.

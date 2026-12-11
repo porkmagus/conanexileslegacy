@@ -3,7 +3,10 @@
 #   cp .env.example .env      # set ADMIN_PASSWORD
 #   docker compose up -d
 #
-# The GHCR image is not published yet. Until it is, use the build overlay:
+# `latest` is the moving release tag. Pin :1.0.0-rc.1 (or a later version) for a
+# reproducible deployment.
+#
+# To build the runtime from source instead:
 #   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 #
 # The project name is pinned so an existing `conanexileslegacy_legacy_*` volume

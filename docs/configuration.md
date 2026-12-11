@@ -45,19 +45,32 @@ else's gameplay values.
 | `XP_MULTIPLIER` | *(unset)* | 0.01–100 | `PlayerXPRateMultiplier` |
 | `HARVEST_MULTIPLIER` | *(unset)* | 0.01–100 | `HarvestAmountMultiplier` |
 | `CRAFTING_MULTIPLIER` | *(unset)* | 0.01–100 | **Cost** multiplier (`CraftingCostMultiplier`); below 1 is cheaper. `CRAFTING_COST_MULTIPLIER` is accepted as an alias |
-| `MOD_IDS` | *(unset)* | comma-separated ids | Managed Workshop list in load order |
+| `MOD_IDS` | *(unset)* | comma-separated ids | Managed Workshop list in load order. Mutually exclusive with `MOD_COLLECTION_ID` |
+| `MOD_COLLECTION_ID` | *(unset)* | one collection id | Resolve a public Workshop collection; no Steam account or API key needed |
 | `MOD_UPDATE_CHECK` | `false` | boolean | Re-download Workshop items each update tick to detect mod updates |
+| `MOD_CHECK_INTERVAL` | *(unset)* | 60–604800 | Independent mod poll interval in seconds; collections are compared by metadata first |
+| `MOD_ALLOW_EMPTY` | `false` | boolean | Allow an empty resolved collection to clear managed mods (explicit opt-in) |
+| `MOD_SKIP_UNAVAILABLE` | `false` | boolean | Activate the remaining items when one is private, removed, nested or for another app |
 | `MOD_KEEP_GENERATIONS` | `2` | 1–10 | How many previous mod generations stay on disk |
 | `AUTO_UPDATE` | `true` | boolean | Poll Steam for new Legacy builds |
 | `UPDATE_INTERVAL` | `1800` | 60–604800 | Seconds between update checks |
 | `BACKUP_ENABLED` | `true` | boolean | Scheduled world backups |
 | `BACKUP_INTERVAL` | `21600` | 300–2592000 | Seconds between backups (default 6 h) |
 | `BACKUP_RETENTION` | `7` | 1–365 | Archives kept in `/backups` |
+| `RESTART_SCHEDULE` | *(unset)* | `HH:MM`, comma-separated | Local daily restart times; unset or empty disables scheduling |
+| `RESTART_DAYS` | all | `mon`…`sun` or `1`–`7` | Weekdays for the schedule |
+| `MAINTENANCE_WARN_MINUTES` | `15,5,1` | descending minutes, or empty | RCON countdown thresholds; announcements need RCON |
+| `MAINTENANCE_PLAYER_POLICY` | `immediate` | `immediate`/`empty`/`defer` | What happens when players are online at the due time |
+| `MAINTENANCE_MAX_DEFER_SECONDS` | `3600` | 0–604800 | Upper bound on waiting for an empty server |
+| `MAINTENANCE_FORCE_AFTER_DEFER` | `false` | boolean | Allow the `empty` policy to force a restart at the deadline |
 | `PUID` / `PGID` | `1000` / `1000` | 1–2³¹−1 | UID/GID the game runs as |
 | `TZ` | `UTC` | IANA name | Container and log timezone |
 | `RCON_ENABLED` | `false` | boolean | Enable the game's RCON plugin |
 | `RCON_PASSWORD` | *(empty)* | 8+ chars, ≠ admin | RCON password; required when RCON is on |
 | `RCON_PORT` | `25575` | 1–65535 | RCON TCP port |
+| `DISCORD_WEBHOOK_URL` | *(unset)* | official Discord webhook URL | Opt-in event notifications; mutually exclusive with the file input |
+| `DISCORD_WEBHOOK_URL_FILE` | *(unset)* | readable file path | Read the webhook URL from a mounted secret instead of the environment |
+| `DISCORD_EVENTS` | all categories | comma list | Event categories to send; an empty value disables sending |
 | `SHUTDOWN_TIMEOUT` | `120` | 10–900 | Seconds to wait after SIGINT before SIGTERM |
 | `STOP_ESCALATION_TIMEOUT` | `20` | 5–300 | Seconds to wait after SIGTERM before SIGKILL |
 | `STARTUP_TIMEOUT` | `600` | 60–3600 | Grace period for the first successful query |
@@ -162,6 +175,81 @@ Rules:
   `…_AdminPassword` to a different value is a configuration error, not a silent
   override.
 - They are **not** interpreted as shell code, ever.
+
+## Mod sources
+
+Exactly one source of truth may be set:
+
+| `MOD_IDS` | `MOD_COLLECTION_ID` | Result |
+| --- | --- | --- |
+| unset | unset | preserve the existing `modlist.txt` (manual mode) |
+| set, including empty | unset | exact v1.0 behaviour: managed list; empty means managed-empty |
+| unset | set and non-empty | resolve the collection on every start |
+| unset | present but empty | treated as unset, with a warning; nothing is removed |
+| set, including empty | set and non-empty | configuration error |
+
+`CONANEXILES_MODS` is still accepted as the legacy alias for `MOD_IDS` when
+`MOD_IDS` itself is unset. When both are present, `MOD_IDS` wins and a warning
+is logged.
+
+A collection is resolved through the official Steam Web API
+(`ISteamRemoteStorage/GetCollectionDetails` + `GetPublishedFileDetails`). No
+Steam account or API key is required for public items. Order is the author's
+`sortorder`, with API order as a stable tie-break; it is never sorted by id,
+title or popularity. Nested collections are rejected rather than flattened.
+
+An item that is private, removed, belongs to another app, or is a nested
+collection is a **skipped** item. With the default `MOD_SKIP_UNAVAILABLE=false`
+the whole activation fails and the previous generation keeps running. An empty
+collection is refused unless `MOD_ALLOW_EMPTY=true`. A transient Steam failure
+never clears the active set.
+
+`conand mods collection <id>` previews a collection without touching the live
+world; `--json` is machine-readable and `--offline` uses the last validated
+cache. See [mods.md](mods.md).
+
+## Maintenance scheduling
+
+`RESTART_SCHEDULE` uses the configured IANA `TZ`. `04:30` means 04:30 local
+time, not 04:30 UTC and not "four hours from now".
+
+* A nonexistent local time (spring forward) is skipped for that day.
+* An ambiguous local time (fall back) runs at the first occurrence, once.
+* A slot that passed while the container was not running is recorded as missed
+  and is **not** replayed; a restart never triggers an immediate catch-up.
+* Scheduled restarts reuse the installed build and mod generations. They only
+  run SteamCMD when a game-update reason was merged into the same plan.
+
+`MAINTENANCE_PLAYER_POLICY`:
+
+| Value | Behaviour |
+| --- | --- |
+| `immediate` | restart at the due time even with players online (the v1.0 update behaviour) |
+| `empty` | wait for an empty server up to `MAINTENANCE_MAX_DEFER_SECONDS`; then requeue once, and skip unless `MAINTENANCE_FORCE_AFTER_DEFER=true` |
+| `defer` | postpone to the next scheduled slot when players are online; never force a restart |
+
+An unknown or stale player count is treated as **unknown**, never as zero.
+
+`conand status` and `conand maintenance status` expose the plan, its reasons,
+the next slot and the last result. `conand maintenance request` asks the running
+daemon for one immediate restart and `conand maintenance cancel` cancels a
+countdown; both use a service-user-owned request file under
+`/conanexiles/.conand/`, never a network endpoint. See
+[automation.md](automation.md).
+
+## Discord notifications
+
+Notifications are off unless `DISCORD_WEBHOOK_URL` or
+`DISCORD_WEBHOOK_URL_FILE` is set. Only official Discord hosts are accepted
+(`discord.com`, `discordapp.com`, `canary.discord.com`, `ptb.discord.com`),
+HTTPS only, no redirects, no query string. The URL is a credential: it is never
+logged and `conand status` shows only the destination host.
+
+`DISCORD_EVENTS` filters categories: `ready`, `maintenance`, `countdown`,
+`update`, `mods`, `backup`, `restore`, `crash`, `stopped`, or `all`. Events are
+queued and bounded; a full queue drops events instead of blocking a restart, a
+backup or a shutdown. `conand notify test --yes` sends exactly one manual test
+message. See [notifications.md](notifications.md).
 
 ## Validation examples
 
