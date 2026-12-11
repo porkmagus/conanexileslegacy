@@ -256,8 +256,18 @@ class BackupManager:
                 f"missing checksum sidecar for {archive.name}",
                 hint="the archive cannot be trusted without its .sha256 file",
             )
-        expected = sidecar.read_text(encoding="utf-8").split()[0].strip()
-        actual = sha256_file(archive)
+        try:
+            expected = sidecar.read_text(encoding="utf-8").split()[0].strip()
+        except OSError as error:
+            raise BackupError(
+                f"cannot read {sidecar.name}: {error.strerror}",
+                hint="the archive was written by another user; run conand as the service user "
+                "(docker compose exec --user conan …) or let conand drop privileges itself",
+            ) from None
+        try:
+            actual = sha256_file(archive)
+        except OSError as error:
+            raise BackupError(f"cannot read {archive.name}: {error.strerror}") from None
         if expected != actual:
             raise BackupError(
                 f"checksum mismatch for {archive.name}",

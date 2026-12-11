@@ -30,8 +30,33 @@ def _log(settings_level: str = "info") -> Logger:
     return Logger(settings_level)
 
 
+def _drop_privileges(settings: Settings) -> None:
+    """Become the service user when the CLI was started as root.
+
+    `docker compose exec` runs as the image's default user (root), while the
+    daemon runs as PUID/PGID. Without this, an operator's backup is written
+    root-owned and the restore path - correctly running as PUID - cannot read
+    its own archive. Dropping here makes both paths agree.
+    """
+    import os
+
+    if os.geteuid() != 0 or settings.puid <= 0:
+        return
+    try:
+        os.setgroups([])
+        os.setgid(settings.pgid)
+        os.setuid(settings.puid)
+    except OSError as error:  # pragma: no cover - only when the ids are unusable
+        raise ConfigError(
+            f"cannot drop privileges to {settings.puid}:{settings.pgid}: {error}",
+            hint="check PUID/PGID, or run with --user conan",
+        ) from None
+    os.environ["HOME"] = "/home/conan"
+
+
 def _settings_and_paths(args: argparse.Namespace) -> tuple[Settings, Paths, Logger]:
     settings = load_settings()
+    _drop_privileges(settings)
     apply_timezone(settings)
     paths = Paths.from_env(settings.instance)
     log = _log(getattr(args, "log_level", None) or settings.log_level)
