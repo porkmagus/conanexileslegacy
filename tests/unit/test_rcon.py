@@ -25,6 +25,7 @@ class FakeRconServer(threading.Thread):
         self.commands: list[str] = []
         self._stop = threading.Event()
         self.authenticated = False
+        self._auth_id = 0
         self.reply = "Message has been broadcast."
 
     def run(self) -> None:
@@ -68,13 +69,16 @@ class FakeRconServer(threading.Thread):
             self._send(connection, -1, 2, "")
             return
         self.authenticated = True
-        self._send(connection, request_id, 2, "")
+        # Conan: auth replies with id 0 and a body; command replies reuse the
+        # auth id and type 2.
+        self._auth_id = request_id
+        self._send(connection, 0, 2, "Authenticated.")
         packet = self._read_packet(connection)
         if packet is None:
             return
-        request_id, _kind, body = packet
+        _request_id, _kind, body = packet
         self.commands.append(body)
-        self._send(connection, request_id, 0, self.reply)
+        self._send(connection, self._auth_id, 2, self.reply)
 
     def stop(self) -> None:
         self._stop.set()

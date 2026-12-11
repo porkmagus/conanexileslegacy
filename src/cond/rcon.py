@@ -99,7 +99,9 @@ class RconClient:
                 if chunks:
                     break
                 continue
-            if kind != SERVERDATA_RESPONSE_VALUE:
+            # Conan answers command packets with type 2 as well as type 0, so
+            # both are accepted; anything else is protocol noise.
+            if kind not in (SERVERDATA_RESPONSE_VALUE, SERVERDATA_AUTH_RESPONSE):
                 continue
             chunks.append(body)
             # Conan can answer with the previous request id (the first command
