@@ -1,4 +1,4 @@
-"""Workshop mod management with atomic generations.
+"""Workshop mod management with atomic generations and change plans.
 
 Why generations: Conan reads ``ConanSandbox/Mods/modlist.txt`` at startup and
 loads exactly the ``.pak`` files listed there. Writing that file in place while
@@ -10,11 +10,10 @@ materialises one immutable generation directory per complete set, and only then
 replaces ``modlist.txt`` in a single atomic rename. The previous generation is
 kept, so a bad update can be reverted by pointing the modlist back at it.
 
-``MOD_IDS`` semantics
----------------------
-* unset        -> preserve whatever modlist is on disk (manual mode)
-* empty string -> manage an empty modlist (explicit removal)
-* list         -> download, verify, activate that exact ordered list
+Selection semantics live in :mod:`cond.envcfg`; this module receives an already
+validated :class:`~cond.envcfg.ModSelection`. A collection-backed selection
+carries ``source="collection"`` and has its ids resolved by the caller before it
+gets here, so this module never performs network metadata calls of its own.
 """
 
 from __future__ import annotations
@@ -26,15 +25,25 @@ import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from .envcfg import ModSelection, Settings
-from .errors import ModsError
+from .errors import ModsError, SteamError
 from .ini import write_text_atomic
 from .log import Logger
 from .paths import Paths
 from .steam import SteamClient
 
 MANIFEST_SCHEMA = 1
+STATE_SCHEMA = 1
+
+ACTION_ADDED = "added"
+ACTION_REMOVED = "removed"
+ACTION_REORDERED = "reordered"
+ACTION_CHANGED = "changed"
+ACTION_UNCHANGED = "unchanged"
+ACTION_UNAVAILABLE = "unavailable"
+ACTION_SKIPPED = "skipped"
 
 
 @dataclass(frozen=True)
@@ -46,6 +55,29 @@ class ModFile:
 
 
 @dataclass(frozen=True)
+class StagedItem:
+    """One Workshop item staged on disk, with a content digest of its paks."""
+
+    mod_id: int
+    files: tuple[ModFile, ...]
+
+    @property
+    def digest(self) -> str:
+        digest = hashlib.sha256()
+        for item in self.files:
+            digest.update(f"{item.relative_path}:{item.sha256}\n".encode())
+        return digest.hexdigest()
+
+    @property
+    def total_bytes(self) -> int:
+        return sum(item.size for item in self.files)
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return tuple(item.relative_path for item in self.files)
+
+
+@dataclass(frozen=True)
 class Generation:
     generation_id: str
     directory: Path
@@ -54,6 +86,16 @@ class Generation:
 
     def modlist_lines(self) -> list[str]:
         return [f"Z:{self.directory / str(item.mod_id) / item.relative_path}" for item in self.files]
+
+    def items(self) -> dict[int, StagedItem]:
+        grouped: dict[int, list[ModFile]] = {}
+        order: list[int] = []
+        for item in self.files:
+            if item.mod_id not in grouped:
+                grouped[item.mod_id] = []
+                order.append(item.mod_id)
+            grouped[item.mod_id].append(item)
+        return {mod_id: StagedItem(mod_id, tuple(grouped[mod_id])) for mod_id in order}
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -72,12 +114,172 @@ class Generation:
         }
 
 
+@dataclass(frozen=True)
+class PlannedChange:
+    mod_id: int
+    action: str
+    detail: str = ""
+    name: str = ""
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "id": self.mod_id,
+            "action": self.action,
+            "detail": self.detail,
+            "name": self.name,
+        }
+
+
+@dataclass
+class ModPlan:
+    """Deterministic comparison of the active generation with a staged set."""
+
+    changes: tuple[PlannedChange, ...]
+    source: str = "manual"
+    collection_id: int | None = None
+    verification: str = "content-hash"
+    fingerprint_before: str | None = None
+    fingerprint_after: str | None = None
+
+    def _ids(self, *actions: str) -> tuple[int, ...]:
+        return tuple(change.mod_id for change in self.changes if change.action in actions)
+
+    @property
+    def added(self) -> tuple[int, ...]:
+        return self._ids(ACTION_ADDED)
+
+    @property
+    def removed(self) -> tuple[int, ...]:
+        return self._ids(ACTION_REMOVED)
+
+    @property
+    def reordered(self) -> tuple[int, ...]:
+        return self._ids(ACTION_REORDERED)
+
+    @property
+    def changed(self) -> tuple[int, ...]:
+        return self._ids(ACTION_CHANGED)
+
+    @property
+    def unchanged(self) -> tuple[int, ...]:
+        return self._ids(ACTION_UNCHANGED)
+
+    @property
+    def unavailable(self) -> tuple[int, ...]:
+        return self._ids(ACTION_UNAVAILABLE, ACTION_SKIPPED)
+
+    @property
+    def has_changes(self) -> bool:
+        return any(change.action != ACTION_UNCHANGED for change in self.changes)
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "source": self.source,
+            "collection_id": self.collection_id,
+            "verification": self.verification,
+            "fingerprint_before": self.fingerprint_before,
+            "fingerprint_after": self.fingerprint_after,
+            "has_changes": self.has_changes,
+            "added": list(self.added),
+            "removed": list(self.removed),
+            "reordered": list(self.reordered),
+            "changed": list(self.changed),
+            "unchanged": list(self.unchanged),
+            "unavailable": list(self.unavailable),
+            "items": [change.as_dict() for change in self.changes],
+        }
+
+
+@dataclass
+class ModSyncResult:
+    generation: Generation | None
+    plan: ModPlan | None = None
+    selection: ModSelection | None = None
+    skipped: tuple[int, ...] = ()
+    state: str = "preserved"
+    warnings: tuple[str, ...] = ()
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _item_digest(files: tuple[ModFile, ...]) -> str:
+    return StagedItem(0, files).digest
+
+
+def build_plan(
+    active: Generation | None,
+    items: tuple[StagedItem, ...],
+    *,
+    source: str = "manual",
+    collection_id: int | None = None,
+    names: dict[int, str] | None = None,
+    skipped: tuple[int, ...] = (),
+    verification: str = "content-hash",
+) -> ModPlan:
+    """Compare the active generation with staged items, in load order."""
+    names = names or {}
+    old_items = active.items() if active is not None else {}
+    old_order = list(active.ids) if active is not None else list(old_items)
+    # A manifest whose ids list is incomplete still has a deterministic order:
+    # first appearance in the file list.
+    for mod_id in old_items:
+        if mod_id not in old_order:
+            old_order.append(mod_id)
+    new_order = [item.mod_id for item in items]
+    new_items = {item.mod_id: item for item in items}
+
+    common_old = [mod_id for mod_id in old_order if mod_id in new_items]
+    common_new = [mod_id for mod_id in new_order if mod_id in old_items]
+    moved = {
+        mod_id
+        for index, mod_id in enumerate(common_new)
+        if index >= len(common_old) or common_old[index] != mod_id
+    }
+
+    changes: list[PlannedChange] = []
+    for item in items:
+        name = names.get(item.mod_id, "")
+        if item.mod_id not in old_items:
+            changes.append(PlannedChange(item.mod_id, ACTION_ADDED, "new Workshop item", name))
+        elif old_items[item.mod_id].digest != item.digest:
+            changes.append(
+                PlannedChange(item.mod_id, ACTION_CHANGED, "pak content hash changed", name)
+            )
+        elif item.mod_id in moved:
+            changes.append(PlannedChange(item.mod_id, ACTION_REORDERED, "load order changed", name))
+        else:
+            changes.append(PlannedChange(item.mod_id, ACTION_UNCHANGED, "", name))
+    for mod_id in old_order:
+        if mod_id not in new_items:
+            name = names.get(mod_id, "")
+            detail = "no longer selected"
+            if mod_id in skipped:
+                changes.append(PlannedChange(mod_id, ACTION_UNAVAILABLE, detail, name))
+            else:
+                changes.append(PlannedChange(mod_id, ACTION_REMOVED, detail, name))
+
+    return ModPlan(
+        changes=tuple(changes),
+        source=source,
+        collection_id=collection_id,
+        verification=verification,
+        fingerprint_before=active.generation_id if active is not None else None,
+        fingerprint_after=_generation_id(items),
+    )
+
+
+def _generation_id(items: tuple[StagedItem, ...]) -> str:
+    digest = hashlib.sha256()
+    for item in items:
+        for entry in item.files:
+            digest.update(f"{item.mod_id}/{entry.relative_path}:{entry.sha256}\n".encode())
+    return digest.hexdigest()[:12]
 
 
 class ModManager:
@@ -90,36 +292,66 @@ class ModManager:
     # ---- public API ------------------------------------------------------
     def sync(self, selection: ModSelection) -> Generation | None:
         """Apply ``selection``. Returns the active generation, or None when preserving."""
+        return self.sync_with_plan(selection).generation
+
+    def sync_with_plan(self, selection: ModSelection) -> ModSyncResult:
         if not selection.managed:
             self.log.info("mods: MOD_IDS unset, preserving the existing modlist")
-            return None
+            return ModSyncResult(generation=None, selection=selection)
         if selection.empty:
             self._activate([])
             self.log.info("mods: managed empty list activated (managed mods removed)")
-            return Generation("empty", self.paths.gens_dir / "empty", (), ())
+            generation = Generation("empty", self.paths.gens_dir / "empty", (), ())
+            self._write_state(result="activated", generation=generation, plan=None)
+            return ModSyncResult(generation=generation, selection=selection, state="empty")
 
         started = time.time()
-        staging = self.paths.staging_dir / f"stage-{int(started)}-{os.getpid()}"
-        shutil.rmtree(staging, ignore_errors=True)
-        staging.mkdir(parents=True, exist_ok=True)
+        staging = self._staging("stage")
         try:
-            self.log.info("mods: downloading", count=len(selection.ids))
-            self.steam.workshop_download(selection.ids, staging)
-            generation = self._materialise(selection.ids, staging)
-            self._activate(generation.modlist_lines())
-        except Exception:
-            shutil.rmtree(staging, ignore_errors=True)
+            staged, skipped = self._stage(selection.ids, staging)
+            generation, plan = self._finish(selection, staged, skipped, staging)
+        except Exception as error:
+            self._write_state(result="failed", generation=None, plan=None, error=str(error))
             raise
-        shutil.rmtree(staging, ignore_errors=True)
-        self._prune()
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        self._write_state(result="activated", generation=generation, plan=plan)
         elapsed = round(time.time() - started, 1)
         self.log.info(
             "mods: generation activated",
             generation=generation.generation_id,
             paks=len(generation.files),
             seconds=elapsed,
+            source=selection.source,
         )
-        return generation
+        return ModSyncResult(
+            generation=generation,
+            plan=plan,
+            selection=selection,
+            skipped=skipped,
+            state="activated",
+        )
+
+    def plan(self, selection: ModSelection) -> ModPlan:
+        """Stage the requested set and return the change plan without activating it."""
+        if not selection.managed:
+            raise ModsError(
+                "no managed mod selection to plan",
+                hint="set MOD_IDS or MOD_COLLECTION_ID first",
+            )
+        staging = self._staging("plan")
+        try:
+            staged, skipped = self._stage(selection.ids, staging)
+            active = self.active_generation()
+            return build_plan(
+                active,
+                staged,
+                source=selection.source,
+                collection_id=selection.collection_id,
+                skipped=skipped,
+            )
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
 
     def active_generation(self) -> Generation | None:
         """Read back the generation referenced by the live modlist, if any."""
@@ -156,6 +388,117 @@ class ModManager:
         except (OSError, ValueError, KeyError):
             return None
 
+    def fingerprint(self, ids: tuple[int, ...], staging: Path) -> str:
+        """Identity of the mod set staged on disk, without materialising it."""
+        staged, _skipped = self.scan_staging(ids, staging)
+        return _generation_id(staged)
+
+    def scan_staging(self, ids: tuple[int, ...], staging: Path) -> tuple[tuple[StagedItem, ...], tuple[int, ...]]:
+        """Scan staged paks, returning ``(items, missing_ids)`` without raising."""
+        content_root = staging / "steamapps" / "workshop" / "content" / "440900"
+        items: list[StagedItem] = []
+        missing: list[int] = []
+        for mod_id in ids:
+            item_dir = content_root / str(mod_id)
+            paks = sorted(
+                (path for path in item_dir.rglob("*") if path.is_file() and path.suffix.lower() == ".pak"),
+                key=lambda path: str(path.relative_to(item_dir)),
+            ) if item_dir.is_dir() else []
+            if not paks:
+                missing.append(mod_id)
+                continue
+            files = tuple(
+                ModFile(
+                    mod_id=mod_id,
+                    relative_path=str(pak.relative_to(item_dir)),
+                    sha256=sha256_file(pak),
+                    size=pak.stat().st_size,
+                )
+                for pak in paks
+            )
+            items.append(StagedItem(mod_id=mod_id, files=files))
+        return tuple(items), tuple(missing)
+
+    # ---- diagnostics -----------------------------------------------------
+    def diagnostics(self, *, verify_hashes: bool = False, names: dict[int, str] | None = None) -> dict[str, Any]:
+        selection = self.settings.mods
+        active = self.active_generation()
+        names = names or {}
+        entries: list[dict[str, object]] = []
+        total_bytes = 0
+        ids = list(active.ids) if active is not None and active.ids else list(selection.ids)
+        active_items = active.items() if active is not None else {}
+        directory = active.directory if active is not None else None
+        for order, mod_id in enumerate(ids, start=1):
+            item = active_items.get(mod_id)
+            files = list(item.files) if item is not None else []
+            missing: list[str] = []
+            mismatched: list[str] = []
+            checked = "not-materialised"
+            if item is not None and directory is not None:
+                checked = "recorded"
+                for entry in files:
+                    path = directory / str(mod_id) / entry.relative_path
+                    if not path.is_file():
+                        missing.append(entry.relative_path)
+                        continue
+                    if path.stat().st_size != entry.size:
+                        mismatched.append(entry.relative_path)
+                        continue
+                    if verify_hashes and sha256_file(path) != entry.sha256:
+                        mismatched.append(entry.relative_path)
+                if missing:
+                    checked = "missing"
+                elif mismatched:
+                    checked = "mismatch"
+                elif verify_hashes:
+                    checked = "verified"
+            entries.append(
+                {
+                    "order": order,
+                    "id": mod_id,
+                    "name": names.get(mod_id, ""),
+                    "files": len(files),
+                    "bytes": sum(entry.size for entry in files),
+                    "verification": checked,
+                    "missing": missing,
+                    "mismatched": mismatched,
+                    "load_order": order,
+                    "known_wrong_app": False,
+                    "unavailable": False,
+                }
+            )
+            total_bytes += sum(entry.size for entry in files)
+        for mod_id in selection.ids:
+            if mod_id not in ids:
+                entries.append(
+                    {
+                        "order": len(entries) + 1,
+                        "id": mod_id,
+                        "name": names.get(mod_id, ""),
+                        "files": 0,
+                        "bytes": 0,
+                        "verification": "not-materialised",
+                        "missing": [],
+                        "mismatched": [],
+                        "load_order": len(entries) + 1,
+                        "known_wrong_app": False,
+                        "unavailable": False,
+                    }
+                )
+        return {
+            "mode": "managed" if selection.managed else "preserved",
+            "source": selection.source,
+            "collection_id": selection.collection_id,
+            "generation": active.generation_id if active is not None else None,
+            "generation_ids": list(active.ids) if active is not None else [],
+            "directory": str(active.directory) if active is not None else None,
+            "load_order": [entry["id"] for entry in entries],
+            "mods": entries,
+            "total_bytes": total_bytes,
+            "last_check": read_mods_state(self.paths),
+        }
+
     # ---- internals -------------------------------------------------------
     @staticmethod
     def _generation_from_line(line: str) -> str | None:
@@ -170,65 +513,99 @@ class ModManager:
             return None
         return f"{prefix}{marker}{generation}"
 
-    def _collect_paks(self, ids: tuple[int, ...], staging: Path) -> list[tuple[int, Path, str]]:
-        content_root = staging / "steamapps" / "workshop" / "content" / "440900"
-        collected: list[tuple[int, Path, str]] = []
-        for mod_id in ids:
-            item_dir = content_root / str(mod_id)
-            paks = sorted(
-                (path for path in item_dir.rglob("*") if path.is_file() and path.suffix.lower() == ".pak"),
-                key=lambda path: str(path.relative_to(item_dir)),
-            )
-            if not paks:
+    def _staging(self, prefix: str) -> Path:
+        path = self.paths.staging_dir / f"{prefix}-{int(time.time())}-{os.getpid()}"
+        shutil.rmtree(path, ignore_errors=True)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def _stage(self, ids: tuple[int, ...], staging: Path) -> tuple[tuple[StagedItem, ...], tuple[int, ...]]:
+        if not ids:
+            return (), ()
+        self.log.info("mods: downloading", count=len(ids))
+        failure: SteamError | None = None
+        try:
+            self.steam.workshop_download(ids, staging)
+        except SteamError as error:
+            failure = error
+        staged, missing = self.scan_staging(ids, staging)
+        if missing:
+            if not (self.settings.mod_skip_unavailable and staged):
+                if failure is not None:
+                    raise failure
                 raise ModsError(
-                    f"Workshop item {mod_id} produced no .pak file",
-                    hint="private or removed items cannot be downloaded anonymously; "
-                    "remove the id or host the mod manually",
+                    "Workshop items did not produce any .pak files: " + ", ".join(map(str, missing)),
+                    hint=(
+                        "private or removed items cannot be downloaded anonymously; remove the "
+                        "ids, or set MOD_SKIP_UNAVAILABLE=true to run the remaining items"
+                    ),
                 )
-            for pak in paks:
-                collected.append((mod_id, pak, str(pak.relative_to(item_dir))))
-        return collected
-
-    def fingerprint(self, ids: tuple[int, ...], staging: Path) -> str:
-        """Identity of the mod set staged on disk, without materialising it."""
-        digest = hashlib.sha256()
-        for mod_id, pak, relative in self._collect_paks(ids, staging):
-            digest.update(f"{mod_id}/{relative}:{sha256_file(pak)}\n".encode())
-        return digest.hexdigest()[:12]
-
-    def _materialise(self, ids: tuple[int, ...], staging: Path) -> Generation:
-        collected = self._collect_paks(ids, staging)
-        files: list[ModFile] = []
-        for mod_id, pak, relative in collected:
-            files.append(
-                ModFile(
-                    mod_id=mod_id,
-                    relative_path=relative,
-                    sha256=sha256_file(pak),
-                    size=pak.stat().st_size,
-                )
+            self.log.warn(
+                "mods: skipping unavailable Workshop items",
+                items=", ".join(map(str, missing)),
             )
+        if not staged and not self.settings.mod_allow_empty:
+            raise ModsError(
+                "no usable Workshop items were staged",
+                hint="refusing to clear the active set; fix the ids or set MOD_ALLOW_EMPTY=true",
+            )
+        return staged, missing
 
-        digest = hashlib.sha256()
-        for item in files:
-            digest.update(f"{item.mod_id}/{item.relative_path}:{item.sha256}\n".encode())
-        generation_id = digest.hexdigest()[:12]
+    def _finish(
+        self,
+        selection: ModSelection,
+        staged: tuple[StagedItem, ...],
+        skipped: tuple[int, ...],
+        staging: Path,
+    ) -> tuple[Generation, ModPlan]:
+        active = self.active_generation()
+        plan = build_plan(
+            active,
+            staged,
+            source=selection.source,
+            collection_id=selection.collection_id,
+            skipped=skipped,
+        )
+        generation = self._materialise(staged, staging)
+        self._activate(generation.modlist_lines())
+        self._prune()
+        return generation, plan
 
+    def _materialise(self, items: tuple[StagedItem, ...], staging: Path) -> Generation:
+        files = tuple(entry for item in items for entry in item.files)
+        generation_id = _generation_id(items)
         directory = self.paths.gens_dir / generation_id
         directory.mkdir(parents=True, exist_ok=True)
-        for (mod_id, pak, relative), entry in zip(collected, files, strict=True):
-            target = directory / str(mod_id) / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if target.exists() and target.stat().st_size == entry.size:
-                continue
-            tmp = target.with_name(target.name + ".tmp")
-            try:
-                os.link(pak, tmp)
-            except OSError:
-                shutil.copyfile(pak, tmp)
-            os.replace(tmp, target)
+        for item in items:
+            for entry in item.files:
+                target = directory / str(entry.mod_id) / entry.relative_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists() and target.stat().st_size == entry.size:
+                    continue
+                source = (
+                    staging
+                    / "steamapps"
+                    / "workshop"
+                    / "content"
+                    / "440900"
+                    / str(item.mod_id)
+                    / entry.relative_path
+                )
+                if not source.is_file():  # pragma: no cover - materialise is called right after staging
+                    raise ModsError(f"staged file for {entry.mod_id} disappeared")
+                tmp = target.with_name(target.name + ".tmp")
+                try:
+                    os.link(source, tmp)
+                except OSError:
+                    shutil.copyfile(source, tmp)
+                os.replace(tmp, target)
 
-        generation = Generation(generation_id=generation_id, directory=directory, files=tuple(files), ids=ids)
+        generation = Generation(
+            generation_id=generation_id,
+            directory=directory,
+            files=files,
+            ids=tuple(item.mod_id for item in items),
+        )
         write_text_atomic(
             directory / "manifest.json",
             json.dumps(generation.as_dict(), indent=2, sort_keys=True) + "\n",
@@ -265,3 +642,70 @@ class ModManager:
                 continue
             self.log.info("mods: pruning generation", generation=path.name)
             shutil.rmtree(path, ignore_errors=True)
+
+    def _write_state(
+        self,
+        *,
+        result: str,
+        generation: Generation | None,
+        plan: ModPlan | None,
+        error: str | None = None,
+    ) -> None:
+        payload = {
+            "schema": STATE_SCHEMA,
+            "updated_at": time.time(),
+            "source": self.settings.mods.source,
+            "collection_id": self.settings.mods.collection_id,
+            "result": result,
+            "generation": generation.generation_id if generation is not None else None,
+            "ids": list(generation.ids) if generation is not None else [],
+            "plan": plan.as_dict() if plan is not None else None,
+            "error": error,
+        }
+        try:
+            write_text_atomic(
+                self.paths.mods_state,
+                json.dumps(payload, indent=2, sort_keys=True) + "\n",
+                mode=0o640,
+            )
+        except OSError as write_error:  # pragma: no cover - diagnostics are best effort
+            self.log.debug("cannot write mods state", error=str(write_error))
+
+
+def read_mods_state(paths: Paths) -> dict[str, object] | None:
+    if not paths.mods_state.is_file():
+        return None
+    try:
+        data = json.loads(paths.mods_state.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def record_mods_failure(
+    paths: Paths,
+    message: str,
+    *,
+    source: str,
+    collection_id: int | None = None,
+) -> None:
+    """Persist a failure that happened before :class:`ModManager` could stage."""
+    payload = {
+        "schema": STATE_SCHEMA,
+        "updated_at": time.time(),
+        "source": source,
+        "collection_id": collection_id,
+        "result": "failed",
+        "generation": None,
+        "ids": [],
+        "plan": None,
+        "error": message,
+    }
+    try:
+        write_text_atomic(
+            paths.mods_state,
+            json.dumps(payload, indent=2, sort_keys=True) + "\n",
+            mode=0o640,
+        )
+    except OSError:  # pragma: no cover - diagnostics are best effort
+        return

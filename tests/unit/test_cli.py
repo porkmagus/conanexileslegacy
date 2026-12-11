@@ -116,3 +116,114 @@ def test_rcon_requires_a_password(env_paths, monkeypatch, capsys):
     code = cli.main(["rcon", "listplayers"])
     assert code != 0
     assert "RCON_PASSWORD is not set" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# v1.1 commands
+# ---------------------------------------------------------------------------
+def set_admin(monkeypatch):
+    monkeypatch.setenv("ADMIN_PASSWORD", "admin-secret-1")
+    for name in ("MOD_IDS", "MOD_COLLECTION_ID", "DISCORD_WEBHOOK_URL", "DISCORD_WEBHOOK_URL_FILE"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_mods_status_json_reports_preserved_mode(env_paths, monkeypatch, capsys):
+    set_admin(monkeypatch)
+    assert cli.main(["mods", "status", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["mode"] == "preserved"
+    assert payload["source"] == "manual"
+    assert payload["mods"] == []
+
+
+def test_mods_collection_offline_uses_the_cache(env_paths, monkeypatch, capsys):
+    from cond.workshop import CollectionCache, ResolvedCollection, ResolvedItem
+
+    set_admin(monkeypatch)
+    resolved = ResolvedCollection(
+        collection_id=42,
+        resolved_at=time.time(),
+        items=(111, 222),
+        entries=(
+            ResolvedItem(111, 1, 1, "ok"),
+            ResolvedItem(222, 2, 2, "ok"),
+        ),
+    )
+    CollectionCache(env_paths.collection_cache).store(resolved)
+    assert cli.main(["mods", "collection", "42", "--offline", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ids"] == [111, 222]
+    assert payload["mod_ids"] == "111,222"
+    assert payload["cached"] is True
+
+
+def test_mods_collection_offline_without_cache_explains(env_paths, capsys):
+    assert cli.main(["mods", "collection", "42", "--offline"]) == 1
+    assert "no cached resolution" in capsys.readouterr().err
+
+
+def test_maintenance_status_json_and_human(env_paths, capsys):
+    write_state(
+        env_paths,
+        maintenance={
+            "plan_id": "p1",
+            "state": "counting",
+            "reason_text": "scheduled restart",
+            "due_at": 1000.0,
+            "remaining_seconds": 120,
+        },
+        next_restart_local="2026-12-12T04:30:00-06:00",
+    )
+    assert cli.main(["maintenance", "status", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["maintenance"]["plan_id"] == "p1"
+    assert payload["next_restart_local"].startswith("2026-12-12T04:30")
+    assert cli.main(["maintenance", "status"]) == 0
+    text = capsys.readouterr().out
+    assert "counting" in text and "scheduled restart" in text
+    assert "2026-12-12T04:30" in text
+
+
+def test_maintenance_request_writes_an_idempotent_request_file(env_paths, monkeypatch, capsys):
+    import os
+
+    set_admin(monkeypatch)
+    assert cli.main(["maintenance", "request", "--reason", "nightly patch"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["queued"] is True and payload["action"] == "restart"
+    request = json.loads(env_paths.maintenance_request.read_text())
+    assert request["request_id"] == payload["request_id"]
+    assert request["reason"] == "nightly patch"
+    assert request["action"] == "restart"
+    assert os.stat(env_paths.maintenance_request).st_mode & 0o777 == 0o600
+    assert cli.main(["maintenance", "cancel"]) == 0
+    assert json.loads(env_paths.maintenance_request.read_text())["action"] == "cancel"
+
+
+def test_notify_status_never_prints_the_webhook(env_paths, monkeypatch, capsys):
+    token = "a" * 64
+    monkeypatch.setenv("ADMIN_PASSWORD", "admin-secret-1")
+    monkeypatch.setenv(
+        "DISCORD_WEBHOOK_URL", f"https://discord.com/api/webhooks/123456789012345678/{token}"
+    )
+    assert cli.main(["notify", "status", "--json"]) == 0
+    out = capsys.readouterr().out
+    assert json.loads(out)["destination"] == "discord.com"
+    assert token not in out
+
+
+def test_notify_test_requires_configuration(env_paths, monkeypatch, capsys):
+    set_admin(monkeypatch)
+    assert cli.main(["notify", "test", "--yes"]) == 78
+    assert "notifications are not configured" in capsys.readouterr().err
+
+
+def test_notify_test_is_a_dry_run_by_default(env_paths, monkeypatch, capsys):
+    set_admin(monkeypatch)
+    monkeypatch.setenv(
+        "DISCORD_WEBHOOK_URL",
+        "https://discord.com/api/webhooks/123456789012345678/" + "b" * 64,
+    )
+    assert cli.main(["notify", "test"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["would_send"] is True

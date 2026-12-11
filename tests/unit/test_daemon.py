@@ -315,3 +315,254 @@ def test_state_file_is_written_atomically(prepared, make_settings, log, fake_ste
     payload = json.loads(prepared.state_file.read_text())
     assert payload["state"] == "ready"
     assert payload["pid"] == os.getpid()
+
+
+# ---------------------------------------------------------------------------
+# v1.1: scheduled and player-aware maintenance
+# ---------------------------------------------------------------------------
+from datetime import datetime, timedelta  # noqa: E402
+from zoneinfo import ZoneInfo  # noqa: E402
+
+from cond.maintenance import (  # noqa: E402
+    PLAN_CANCELLED,
+    PLAN_COUNTING,
+    REASON_GAME_UPDATE,
+    REASON_MODS,
+    REASON_SCHEDULED,
+)
+from cond.schedule import RestartSchedule, ScheduleState  # noqa: E402
+
+UTC = ZoneInfo("UTC")
+
+
+def slot_soon(seconds: float, tz: ZoneInfo = UTC) -> RestartSchedule:
+    target = datetime.fromtimestamp(time.time() + seconds, tz)
+    return RestartSchedule(times=(target.timetz().replace(tzinfo=None),), days=(), timezone=tz)
+
+
+def scheduled_daemon(prepared, make_settings, log, fake_steam, *, seconds=5.0, querier=None, **overrides):
+    settings = make_settings(tz="UTC", **overrides)
+    daemon = Daemon(
+        settings,
+        prepared,
+        log,
+        steam=fake_steam,
+        querier=querier or Querier(),
+        restart_schedule=slot_soon(seconds),
+        schedule_state=ScheduleState(prepared.maintenance_state),
+    )
+    daemon.tick_seconds = 0.02
+    return daemon
+
+
+def wait_until(predicate, timeout: float = 20.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.02)
+    raise AssertionError("condition never became true")
+
+
+def test_scheduled_restart_stops_and_relaunches_once(prepared, make_settings, log, fake_steam):
+    daemon = scheduled_daemon(prepared, make_settings, log, fake_steam, seconds=4.0)
+    thread = start(daemon)
+    wait_for(prepared, lambda value: value.state == State.READY.value)
+    first_pid = daemon.child.pid() if daemon.child else None
+    plan = wait_until(
+        lambda: read_state(prepared).maintenance
+        if read_state(prepared) and read_state(prepared).maintenance
+        and read_state(prepared).maintenance["state"] == PLAN_COUNTING
+        else None
+    )
+    assert REASON_SCHEDULED in plan["reasons"]
+    done = wait_until(
+        lambda: read_state(prepared).maintenance
+        if read_state(prepared) and read_state(prepared).maintenance
+        and read_state(prepared).maintenance["state"] == "done"
+        else None
+    )
+    assert done["plan_id"] == plan["plan_id"]
+    wait_for(prepared, lambda value: value.state == State.READY.value)
+    second_pid = daemon.child.pid() if daemon.child else None
+    assert second_pid is not None and second_pid != first_pid
+    state_file = json.loads(prepared.maintenance_state.read_text())
+    assert state_file["last_result"].startswith("scheduled restart completed")
+    # A completed plan is not re-run on the next tick.
+    time.sleep(0.3)
+    assert read_state(prepared).maintenance["plan_id"] == plan["plan_id"]
+    stop(daemon, thread, paths=prepared)
+
+
+def test_slot_missed_while_stopped_is_skipped_not_replayed(prepared, make_settings, log, fake_steam):
+    now = time.time()
+    past = datetime.fromtimestamp(now - 60, ZoneInfo("UTC")).timetz().replace(tzinfo=None)
+    spec = RestartSchedule(times=(past,), days=(), timezone=ZoneInfo("UTC"))
+    state = ScheduleState(prepared.maintenance_state)
+    state.last_handled_at = now - 7200
+    state.save()
+    daemon = Daemon(
+        make_settings(tz="UTC"),
+        prepared,
+        log,
+        steam=fake_steam,
+        restart_schedule=spec,
+        schedule_state=state,
+    )
+    daemon.paths.ensure()
+    daemon._init_schedule()
+    assert daemon.plan is None, "a missed slot must not create a plan"
+    assert daemon.next_slot is not None and daemon.next_slot.timestamp() > now
+    saved = json.loads(prepared.maintenance_state.read_text())
+    assert saved["last_result"] == "missed-while-stopped"
+    assert "missed while the runtime was not running" in read_log(log)
+
+
+def test_player_policy_waits_for_empty_then_restarts(prepared, make_settings, log, fake_steam, monkeypatch):
+    monkeypatch.setattr(daemon_module, "DEFER_POLL_SECONDS", 0.05)
+    querier = Querier()
+    querier.players = 2
+    daemon = scheduled_daemon(
+        prepared,
+        make_settings,
+        log,
+        fake_steam,
+        seconds=4.0,
+        querier=querier,
+        maintenance_player_policy="empty",
+        maintenance_max_defer_seconds=30,
+    )
+    thread = start(daemon)
+    deferred = wait_until(
+        lambda: read_state(prepared).maintenance
+        if read_state(prepared)
+        and read_state(prepared).maintenance
+        and read_state(prepared).maintenance["state"] == "deferred"
+        else None
+    )
+    assert deferred["player_count"] == 2
+    querier.players = 0
+    done = wait_until(
+        lambda: read_state(prepared).maintenance
+        if read_state(prepared)
+        and read_state(prepared).maintenance
+        and read_state(prepared).maintenance["state"] == "done"
+        else None
+    )
+    assert done["player_count"] == 0
+    assert done["result"].startswith("scheduled restart completed")
+    stop(daemon, thread, paths=prepared)
+
+
+def test_unknown_player_count_is_not_treated_as_empty(prepared, make_settings, log, fake_steam, monkeypatch):
+    monkeypatch.setattr(daemon_module, "DEFER_POLL_SECONDS", 0.05)
+    querier = Querier()
+    querier.ok = False
+    daemon = scheduled_daemon(
+        prepared,
+        make_settings,
+        log,
+        fake_steam,
+        seconds=3.0,
+        querier=querier,
+        maintenance_player_policy="empty",
+        maintenance_max_defer_seconds=30,
+    )
+    thread = start(daemon)
+    deferred = wait_until(
+        lambda: read_state(prepared).maintenance
+        if read_state(prepared)
+        and read_state(prepared).maintenance
+        and read_state(prepared).maintenance["state"] == "deferred"
+        else None
+    )
+    assert deferred["player_count"] is None
+    assert "cannot determine the player count" in read_log(log)
+    daemon.stop_requested = True
+    thread.join(10)
+    assert not thread.is_alive()
+    assert read_state(prepared).maintenance["state"] == PLAN_CANCELLED
+
+
+def test_container_stop_preempts_a_countdown(prepared, make_settings, log, fake_steam):
+    daemon = scheduled_daemon(prepared, make_settings, log, fake_steam, seconds=6.0)
+    thread = start(daemon)
+    wait_for(prepared, lambda value: value.state == State.READY.value)
+    wait_until(
+        lambda: read_state(prepared).maintenance
+        and read_state(prepared).maintenance["state"] == PLAN_COUNTING
+    )
+    daemon.stop_requested = True
+    thread.join(20)
+    assert not thread.is_alive()
+    final = read_state(prepared)
+    assert final.state == State.STOPPED.value
+    assert final.maintenance["state"] == PLAN_CANCELLED
+    assert not (prepared.maintenance_request.exists())
+
+
+def test_simultaneous_reasons_coalesce_into_one_plan(prepared, make_settings, log, fake_steam):
+    daemon = Daemon(make_settings(), prepared, log, steam=fake_steam)
+    slot = datetime.now(ZoneInfo("UTC")) + timedelta(seconds=300)
+    plan = daemon._create_scheduled_plan(slot, daemon.timing.wall())
+    same = daemon._request_maintenance([REASON_GAME_UPDATE], due_at=daemon.timing.wall())
+    again = daemon._request_maintenance([REASON_MODS, REASON_GAME_UPDATE], due_at=daemon.timing.wall())
+    assert same is plan and again is plan
+    assert plan.reasons == [REASON_SCHEDULED, REASON_GAME_UPDATE, REASON_MODS]
+
+
+def test_manual_request_file_is_consumed_once_and_can_cancel(prepared, make_settings, log, fake_steam):
+    daemon = Daemon(make_settings(), prepared, log, steam=fake_steam)
+    prepared.ensure()
+    request = {
+        "schema": 1,
+        "action": "restart",
+        "request_id": "req-1",
+        "reason": "patch night",
+        "created_at": time.time(),
+    }
+    prepared.maintenance_request.write_text(json.dumps(request), encoding="utf-8")
+    daemon._consume_request(daemon.timing.wall())
+    assert daemon.plan is not None
+    assert daemon.plan.reasons == ["manual"]
+    assert daemon.plan.note == "patch night"
+    # Replaying the same request id (a retried CLI call) does nothing.
+    plan_id = daemon.plan.plan_id
+    prepared.maintenance_request.write_text(json.dumps(request), encoding="utf-8")
+    daemon._consume_request(daemon.timing.wall())
+    assert daemon.plan.plan_id == plan_id
+    cancel = {**request, "action": "cancel", "request_id": "req-2"}
+    prepared.maintenance_request.write_text(json.dumps(cancel), encoding="utf-8")
+    daemon._consume_request(daemon.timing.wall())
+    assert daemon.plan.state == PLAN_CANCELLED
+
+
+def test_countdown_is_announced_once_per_threshold(prepared, make_settings, log, fake_steam, monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(daemon_module, "rcon_broadcast", lambda *args, **kwargs: calls.append(args[3]))
+    daemon = Daemon(
+        make_settings(rcon_enabled=True, rcon_password="rcon-secret-1"),
+        prepared,
+        log,
+        steam=fake_steam,
+    )
+    slot = datetime.now(ZoneInfo("UTC")) + timedelta(seconds=300)
+    plan = daemon._create_scheduled_plan(slot, daemon.timing.wall())
+    daemon._countdown(plan, remaining=50)
+    daemon._countdown(plan, remaining=49)
+    assert calls == ["Server restarting in 1 minute (scheduled restart)."]
+    assert plan.thresholds_sent == [15, 5, 1]
+    daemon._countdown(plan, remaining=10 * 60)
+    assert len(calls) == 1
+
+
+def test_countdown_requires_rcon(prepared, make_settings, log, fake_steam, monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(daemon_module, "rcon_broadcast", lambda *args, **kwargs: calls.append(args[3]))
+    daemon = Daemon(make_settings(rcon_enabled=False), prepared, log, steam=fake_steam)
+    slot = datetime.now(ZoneInfo("UTC")) + timedelta(seconds=300)
+    plan = daemon._create_scheduled_plan(slot, daemon.timing.wall())
+    daemon._countdown(plan, remaining=50)
+    assert calls == []
+    assert plan.thresholds_sent == []

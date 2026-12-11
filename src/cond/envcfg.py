@@ -9,6 +9,8 @@ Design rules
 * A bad value is an error, never a silent fallback. All errors are collected
   and reported together so one container start shows every problem.
 * No value is ever interpreted as shell code. Nothing here builds commands.
+* Secrets are never echoed: a malformed webhook URL produces a message about
+  the shape of the URL, not the URL itself.
 """
 
 from __future__ import annotations
@@ -19,9 +21,13 @@ import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import time as clock_time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .errors import ConfigError
+from .events import DEFAULT_CATEGORIES, parse_event_categories, validate_webhook_url
+from .maintenance import POLICIES
+from .schedule import parse_days, parse_schedule
 
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
@@ -31,15 +37,19 @@ _WORKSHOP_ID_RE = re.compile(r"^[0-9]{1,20}$")
 
 @dataclass(frozen=True)
 class ModSelection:
-    """Parsed ``MOD_IDS`` value.
+    """Parsed mod selection.
 
     ``managed`` False means the variable was unset: keep whatever modlist the
     operator already has. ``managed`` True with no ids means manage an empty
-    modlist (an explicit removal request).
+    modlist (an explicit removal request). ``source`` records whether the ids
+    came from ``MOD_IDS`` or must be resolved from a Workshop collection, so a
+    collection-backed set is never mistaken for an explicit list.
     """
 
     managed: bool
     ids: tuple[int, ...] = ()
+    source: str = "manual"
+    collection_id: int | None = None
 
     @property
     def empty(self) -> bool:
@@ -67,6 +77,9 @@ class Settings:
     # mods
     mods: ModSelection = field(default_factory=lambda: ModSelection(managed=False))
     mods_update_check: bool = False
+    mods_check_interval: int | None = None
+    mod_allow_empty: bool = False
+    mod_skip_unavailable: bool = False
     keep_generations: int = 2
     # automation
     auto_update: bool = True
@@ -74,6 +87,15 @@ class Settings:
     backup_enabled: bool = True
     backup_interval: int = 21600
     backup_retention: int = 7
+    restart_schedule: tuple[clock_time, ...] = ()
+    restart_days: tuple[int, ...] = ()
+    maintenance_warn_minutes: tuple[int, ...] = (15, 5, 1)
+    maintenance_player_policy: str = "immediate"
+    maintenance_max_defer_seconds: int = 3600
+    maintenance_force_after_defer: bool = False
+    # notifications
+    discord_webhook_url: str = ""
+    discord_events: tuple[str, ...] = tuple(sorted(DEFAULT_CATEGORIES))
     # identity and environment
     puid: int = 1000
     pgid: int = 1000
@@ -231,6 +253,73 @@ def parse_mod_ids(value: str | None) -> ModSelection:
     return ModSelection(managed=True, ids=tuple(ids))
 
 
+def parse_collection_id(value: str) -> int:
+    """Parse one public Workshop collection id."""
+    text = value.strip()
+    if not _WORKSHOP_ID_RE.match(text) or int(text) <= 0:
+        raise ConfigError(
+            f"MOD_COLLECTION_ID {value!r} is not a numeric Workshop id",
+            hint="copy the id from the collection URL: .../sharedfiles/filedetails/?id=<id>",
+        )
+    return int(text)
+
+
+def parse_warn_minutes(value: str) -> tuple[int, ...]:
+    """Parse descending countdown thresholds. An empty value disables them."""
+    text = value.strip()
+    if not text:
+        return ()
+    minutes: list[int] = []
+    for chunk in text.split(","):
+        item = chunk.strip()
+        if not item:
+            raise ValueError("the list contains an empty entry")
+        try:
+            number = int(item, 10)
+        except ValueError:
+            raise ValueError(f"{item!r} is not a whole number of minutes") from None
+        if not 1 <= number <= 1440:
+            raise ValueError(f"{number} is out of range (1-1440)")
+        if number in minutes:
+            raise ValueError(f"{number} is listed twice")
+        minutes.append(number)
+    if minutes != sorted(minutes, reverse=True):
+        raise ValueError("the thresholds must be in descending order, e.g. 15,5,1")
+    return tuple(minutes)
+
+
+def _webhook_url(reader: _Reader) -> str:
+    inline = reader.password("DISCORD_WEBHOOK_URL", "").strip()
+    path = reader.text("DISCORD_WEBHOOK_URL_FILE", "")
+    if inline and path:
+        reader.errors.append(
+            "DISCORD_WEBHOOK_URL and DISCORD_WEBHOOK_URL_FILE are mutually exclusive"
+        )
+        return ""
+    url = inline
+    if path and not inline:
+        try:
+            from pathlib import Path
+
+            url = Path(path).read_text(encoding="utf-8").strip()
+        except OSError:
+            reader.errors.append(
+                "DISCORD_WEBHOOK_URL_FILE cannot be read",
+            )
+            return ""
+        if not url:
+            reader.errors.append("DISCORD_WEBHOOK_URL_FILE is empty")
+            return ""
+    if not url:
+        return ""
+    try:
+        return validate_webhook_url(url)
+    except ValueError as error:
+        # The message describes the URL's shape; the URL itself is a secret.
+        reader.errors.append(f"DISCORD_WEBHOOK_URL is invalid: {error}")
+        return ""
+
+
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     """Validate the environment and return typed settings."""
     env = os.environ if env is None else env
@@ -266,13 +355,53 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         crafting = reader.number("CRAFTING_COST_MULTIPLIER", 0.01, 100.0)
     settings.crafting_multiplier = crafting
 
-    try:
-        settings.mods = parse_mod_ids(env.get("MOD_IDS") if "MOD_IDS" in env else None)
-    except ConfigError as error:
-        reader.errors.append(error.message)
-        settings.mods = parse_mod_ids("")
+    # ---- mods: one source of truth ------------------------------------
+    if "MOD_IDS" in env:
+        mods_value: str | None = env["MOD_IDS"]
+        if "CONANEXILES_MODS" in env:
+            reader.warnings.append("CONANEXILES_MODS is ignored because MOD_IDS is set")
+    elif "CONANEXILES_MODS" in env:
+        mods_value = env["CONANEXILES_MODS"]
+    else:
+        mods_value = None
+
+    collection_id: int | None = None
+    collection_raw = env.get("MOD_COLLECTION_ID")
+    if collection_raw is not None:
+        if not collection_raw.strip():
+            reader.warnings.append(
+                "MOD_COLLECTION_ID is empty; treating it as unset (nothing is removed)"
+            )
+        else:
+            try:
+                collection_id = parse_collection_id(collection_raw)
+            except ConfigError as error:
+                reader.errors.append(error.message)
+
+    if collection_id is not None and mods_value is not None:
+        reader.errors.append(
+            "MOD_IDS and MOD_COLLECTION_ID are mutually exclusive: set exactly one source "
+            "of truth for the managed mod list"
+        )
+
+    if collection_id is not None:
+        settings.mods = ModSelection(
+            managed=True,
+            ids=(),
+            source="collection",
+            collection_id=collection_id,
+        )
+    else:
+        try:
+            settings.mods = parse_mod_ids(mods_value)
+        except ConfigError as error:
+            reader.errors.append(error.message)
+            settings.mods = parse_mod_ids("")
 
     settings.mods_update_check = reader.flag("MOD_UPDATE_CHECK", False)
+    settings.mods_check_interval = reader.optional_integer("MOD_CHECK_INTERVAL", 60, 86400 * 7)
+    settings.mod_allow_empty = reader.flag("MOD_ALLOW_EMPTY", False)
+    settings.mod_skip_unavailable = reader.flag("MOD_SKIP_UNAVAILABLE", False)
     settings.keep_generations = reader.integer("MOD_KEEP_GENERATIONS", 2, 1, 10)
 
     settings.auto_update = reader.flag("AUTO_UPDATE", True)
@@ -280,6 +409,62 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     settings.backup_enabled = reader.flag("BACKUP_ENABLED", True)
     settings.backup_interval = reader.integer("BACKUP_INTERVAL", 21600, 300, 86400 * 30)
     settings.backup_retention = reader.integer("BACKUP_RETENTION", 7, 1, 365)
+
+    # ---- automation: schedule and player policy -----------------------
+    schedule_value = env.get("RESTART_SCHEDULE")
+    if schedule_value is not None and schedule_value.strip():
+        try:
+            settings.restart_schedule = parse_schedule(schedule_value)
+        except ValueError as error:
+            reader.errors.append(f"RESTART_SCHEDULE {error}")
+    days_value = env.get("RESTART_DAYS")
+    try:
+        settings.restart_days = parse_days(days_value)
+    except ValueError as error:
+        reader.errors.append(f"RESTART_DAYS {error}")
+    if days_value is not None and not settings.restart_schedule:
+        reader.warnings.append("RESTART_DAYS has no effect while RESTART_SCHEDULE is unset")
+
+    warn_value = env.get("MAINTENANCE_WARN_MINUTES")
+    if warn_value is not None:
+        try:
+            settings.maintenance_warn_minutes = parse_warn_minutes(warn_value)
+        except ValueError as error:
+            reader.errors.append(f"MAINTENANCE_WARN_MINUTES {error}")
+
+    policy = reader.text("MAINTENANCE_PLAYER_POLICY", "immediate").lower()
+    if policy not in POLICIES:
+        reader.errors.append(
+            "MAINTENANCE_PLAYER_POLICY must be one of " + ", ".join(POLICIES) + f", got {policy!r}"
+        )
+        policy = "immediate"
+    settings.maintenance_player_policy = policy
+
+    settings.maintenance_max_defer_seconds = reader.integer(
+        "MAINTENANCE_MAX_DEFER_SECONDS", 3600, 0, 86400 * 7
+    )
+    settings.maintenance_force_after_defer = reader.flag("MAINTENANCE_FORCE_AFTER_DEFER", False)
+    if settings.maintenance_force_after_defer and policy != "empty":
+        reader.warnings.append(
+            "MAINTENANCE_FORCE_AFTER_DEFER only applies to MAINTENANCE_PLAYER_POLICY=empty; "
+            f"it has no effect with {policy!r}"
+        )
+    if settings.maintenance_warn_minutes and warn_value is not None and not settings.restart_schedule:
+        reader.warnings.append(
+            "MAINTENANCE_WARN_MINUTES only affects scheduled restarts; "
+            "polling-triggered updates stay immediate"
+        )
+
+    # ---- notifications -------------------------------------------------
+    settings.discord_webhook_url = _webhook_url(reader)
+    try:
+        settings.discord_events = parse_event_categories(env.get("DISCORD_EVENTS"))
+    except ValueError as error:
+        reader.errors.append(f"DISCORD_EVENTS {error}")
+    if settings.discord_webhook_url and not settings.discord_events:
+        reader.warnings.append(
+            "DISCORD_WEBHOOK_URL is set but DISCORD_EVENTS selects no events; nothing will be sent"
+        )
 
     settings.puid = reader.integer("PUID", 1000, 1, 2**31 - 1)
     settings.pgid = reader.integer("PGID", 1000, 1, 2**31 - 1)

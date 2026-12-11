@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "conanexileslegacy-runtime"
-version = "1.0.0"
+version = "1.1.0"
 description = "Lifecycle runtime for the Conan Exiles Legacy dedicated server container"
 requires-python = ">=3.12"
 license = { text = "MIT" }

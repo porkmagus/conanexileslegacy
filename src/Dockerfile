@@ -4,12 +4,12 @@
 # Ubuntu 24.04 ships Wine 9.x, which is what this fork has been validated on.
 FROM ubuntu:24.04
 
-ARG VERSION=1.0.0
+ARG VERSION=1.1.0
 ARG REVISION=unknown
 ARG CREATED=unknown
 
 LABEL org.opencontainers.image.title="Conan Exiles Legacy — Dedicated Server for Docker" \
-      org.opencontainers.image.description="Legacy (UE4) Conan Exiles dedicated server under Wine: verified Legacy installs, atomic Workshop mods, WAL-safe backups and a real A2S health check." \
+      org.opencontainers.image.description="Legacy (UE4) Conan Exiles dedicated server under Wine: verified Legacy installs, Workshop collections, atomic mod generations, player-aware scheduled restarts, WAL-safe backups and a real A2S health check." \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.source="https://github.com/porkmagus/conanexileslegacy" \
       org.opencontainers.image.url="https://github.com/porkmagus/conanexileslegacy" \

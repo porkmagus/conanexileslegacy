@@ -164,3 +164,156 @@ def test_presence_tracks_empty_values():
     settings = load_settings(env(SERVER_PASSWORD=""))
     assert settings.is_set("SERVER_PASSWORD") is True
     assert settings.is_set("SERVER_NAME") is False
+
+
+# ---------------------------------------------------------------------------
+# v1.1: Workshop collections, schedules, notifications
+# ---------------------------------------------------------------------------
+def test_mod_selection_matrix():
+    preserved = load_settings(env())
+    assert preserved.mods.managed is False and preserved.mods.source == "manual"
+
+    empty = load_settings(env(MOD_IDS=""))
+    assert empty.mods.managed is True and empty.mods.ids == () and empty.mods.empty is True
+
+    explicit = load_settings(env(MOD_IDS="222,111"))
+    assert explicit.mods.ids == (222, 111) and explicit.mods.collection_id is None
+
+    collection = load_settings(env(MOD_COLLECTION_ID="3051482503"))
+    assert collection.mods.managed is True
+    assert collection.mods.source == "collection"
+    assert collection.mods.collection_id == 3051482503
+    assert collection.mods.ids == ()
+
+
+def test_both_mod_sources_are_rejected_even_when_mod_ids_is_empty():
+    with pytest.raises(ConfigError, match="mutually exclusive"):
+        load_settings(env(MOD_IDS="", MOD_COLLECTION_ID="3051482503"))
+    with pytest.raises(ConfigError, match="mutually exclusive"):
+        load_settings(env(MOD_IDS="111", MOD_COLLECTION_ID="3051482503"))
+
+
+def test_empty_collection_variable_is_unset_with_a_warning():
+    settings = load_settings(env(MOD_COLLECTION_ID="  "))
+    assert settings.mods.managed is False
+    assert any("MOD_COLLECTION_ID is empty" in warning for warning in settings.warnings)
+
+
+def test_invalid_collection_id_is_rejected():
+    with pytest.raises(ConfigError, match="MOD_COLLECTION_ID"):
+        load_settings(env(MOD_COLLECTION_ID="not-a-number"))
+    with pytest.raises(ConfigError, match="MOD_COLLECTION_ID"):
+        load_settings(env(MOD_COLLECTION_ID="0"))
+
+
+def test_legacy_mods_alias_is_honoured_only_without_mod_ids():
+    settings = load_settings(env(CONANEXILES_MODS="111,222"))
+    assert settings.mods.ids == (111, 222)
+    with_alias = load_settings(env(MOD_IDS="333", CONANEXILES_MODS="111"))
+    assert with_alias.mods.ids == (333,)
+    assert any("CONANEXILES_MODS is ignored" in warning for warning in with_alias.warnings)
+
+
+def test_mod_policy_flags_and_interval():
+    settings = load_settings(
+        env(MOD_ALLOW_EMPTY="true", MOD_SKIP_UNAVAILABLE="yes", MOD_CHECK_INTERVAL="900")
+    )
+    assert settings.mod_allow_empty is True
+    assert settings.mod_skip_unavailable is True
+    assert settings.mods_check_interval == 900
+    assert load_settings(env()).mods_check_interval is None
+    with pytest.raises(ConfigError, match="MOD_CHECK_INTERVAL"):
+        load_settings(env(MOD_CHECK_INTERVAL="30"))  # below the floor
+
+
+def test_restart_schedule_and_days_are_validated():
+    settings = load_settings(env(RESTART_SCHEDULE="18:00,06:30", RESTART_DAYS="mon,wed,7"))
+    assert [moment.strftime("%H:%M") for moment in settings.restart_schedule] == ["06:30", "18:00"]
+    assert settings.restart_days == (1, 3, 7)
+    assert load_settings(env(RESTART_SCHEDULE="")).restart_schedule == ()
+    with pytest.raises(ConfigError, match="RESTART_SCHEDULE"):
+        load_settings(env(RESTART_SCHEDULE="25:00"))
+    with pytest.raises(ConfigError, match="RESTART_DAYS"):
+        load_settings(env(RESTART_SCHEDULE="06:00", RESTART_DAYS="someday"))
+
+
+def test_restart_days_without_a_schedule_warns_but_is_valid():
+    settings = load_settings(env(RESTART_DAYS="mon"))
+    assert settings.restart_days == (1,)
+    assert any("RESTART_DAYS has no effect" in warning for warning in settings.warnings)
+
+
+def test_warn_minutes_must_be_descending_and_nonempty_entries_rejected():
+    settings = load_settings(env(MAINTENANCE_WARN_MINUTES="10,2"))
+    assert settings.maintenance_warn_minutes == (10, 2)
+    assert load_settings(env(MAINTENANCE_WARN_MINUTES="")).maintenance_warn_minutes == ()
+    with pytest.raises(ConfigError, match="MAINTENANCE_WARN_MINUTES"):
+        load_settings(env(MAINTENANCE_WARN_MINUTES="5,15"))
+    with pytest.raises(ConfigError, match="MAINTENANCE_WARN_MINUTES"):
+        load_settings(env(MAINTENANCE_WARN_MINUTES="15,15"))
+
+
+def test_player_policy_and_deferral_bounds():
+    settings = load_settings(
+        env(
+            MAINTENANCE_PLAYER_POLICY="EMPTY",
+            MAINTENANCE_MAX_DEFER_SECONDS="0",
+            MAINTENANCE_FORCE_AFTER_DEFER="false",
+        )
+    )
+    assert settings.maintenance_player_policy == "empty"
+    assert settings.maintenance_max_defer_seconds == 0
+    with pytest.raises(ConfigError, match="MAINTENANCE_PLAYER_POLICY"):
+        load_settings(env(MAINTENANCE_PLAYER_POLICY="later"))
+
+
+def test_force_after_defer_without_empty_policy_warns():
+    settings = load_settings(env(MAINTENANCE_FORCE_AFTER_DEFER="true"))
+    assert any("only applies to" in warning for warning in settings.warnings)
+
+
+def test_discord_webhook_is_validated_and_file_input_is_supported(tmp_path):
+    token = "a" * 64
+    url = f"https://discord.com/api/webhooks/123456789012345678/{token}"
+    assert load_settings(env(DISCORD_WEBHOOK_URL=url)).discord_webhook_url == url
+
+    secret = tmp_path / "webhook"
+    secret.write_text(url + "\n", encoding="utf-8")
+    assert load_settings(env(DISCORD_WEBHOOK_URL_FILE=str(secret))).discord_webhook_url == url
+
+    with pytest.raises(ConfigError, match="mutually exclusive"):
+        load_settings(env(DISCORD_WEBHOOK_URL=url, DISCORD_WEBHOOK_URL_FILE=str(secret)))
+    with pytest.raises(ConfigError, match="cannot be read"):
+        load_settings(env(DISCORD_WEBHOOK_URL_FILE=str(tmp_path / "missing")))
+
+
+def test_discord_webhook_rejects_other_hosts_without_echoing_the_token():
+    token = "z" * 64
+    with pytest.raises(ConfigError) as caught:
+        load_settings(env(DISCORD_WEBHOOK_URL=f"https://evil.example/api/webhooks/123/{token}"))
+    assert token not in caught.value.message
+
+
+def test_discord_event_selection():
+    settings = load_settings(env(DISCORD_WEBHOOK_URL="https://discord.com/api/webhooks/123456789012345678/" + "b" * 64, DISCORD_EVENTS="ready,crash"))
+    assert settings.discord_events == ("crash", "ready")
+    with pytest.raises(ConfigError, match="DISCORD_EVENTS"):
+        load_settings(env(DISCORD_EVENTS="ready,nope"))
+
+
+def test_webhook_with_no_selected_events_warns():
+    settings = load_settings(
+        env(
+            DISCORD_WEBHOOK_URL="https://discord.com/api/webhooks/123456789012345678/" + "c" * 64,
+            DISCORD_EVENTS="",
+        )
+    )
+    assert settings.discord_events == ()
+    assert any("selects no events" in warning for warning in settings.warnings)
+
+
+def test_existing_deployments_get_no_new_warnings():
+    settings = load_settings(env())
+    assert settings.warnings == ()
+    assert settings.maintenance_player_policy == "immediate"
+    assert settings.discord_webhook_url == ""

@@ -74,3 +74,12 @@ class A2SError(ConanError):
 
 class RconError(ConanError):
     code = "rcon"
+
+
+class WorkshopError(ConanError):
+    code = "workshop"
+
+
+class NotifyError(ConanError):
+    code = "notify"
+
