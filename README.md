@@ -23,10 +23,25 @@ No Steam account, no Windows VM, no external database, no web panel to babysit.
 You need a Linux **AMD64** host with Docker Engine 24+ and Compose v2, and the
 three UDP ports free. Everything else has a default.
 
-### Option 1 — Portainer (paste a stack)
+### Option 1 — Portainer
 
-1. Portainer → **Stacks** → **Add stack** → **Web editor**. Give it a name.
-2. Paste this file as-is:
+There are two variants. Which one you use depends on whether the image exists yet.
+
+**Today (image unpublished): build from this repository.** Portainer runs the
+build on your Docker host; nothing is pulled from GHCR.
+
+1. Portainer → **Stacks** → **Add stack** → **Repository**.
+2. Repository URL `https://github.com/porkmagus/conanexileslegacy`, reference
+   `refs/heads/main`, compose path `deploy/portainer/stack.build.yml`.
+3. Open **Environment variables** and add `ADMIN_PASSWORD` (8 characters is the
+   enforced minimum; 16+ is what you want).
+4. **Deploy.** The build takes a few minutes, then the server downloads ~4.5 GB.
+5. Open the container log and wait for `state: ready`
+   (see [when it is ready](#when-is-it-ready)).
+
+**Once the image is published: paste this stack.** Stacks → Add stack →
+**Web editor**, name it, paste the file below, add `ADMIN_PASSWORD` under
+Environment variables, deploy.
 
 <!-- portainer-stack:start -->
 ```yaml
@@ -70,22 +85,10 @@ volumes:
 ```
 <!-- portainer-stack:end -->
 
-3. Open **Environment variables** and add `ADMIN_PASSWORD` with a long random
-   value: 8 characters is the enforced minimum, 16+ is what you actually want.
-   The stack refuses to deploy without it.
-4. **Deploy the stack.** The first start downloads ~4.5 GB from Steam.
-5. Open the container log and wait for `state: ready` (see [when it is ready](#when-is-it-ready)).
-
 If your Portainer version does not pass stack variables through to Compose, the
-deploy will say `required variable ADMIN_PASSWORD is missing a value`. Either set
-the variable in the stack's environment (preferred) or replace the
+deploy will say `required variable ADMIN_PASSWORD is missing a value`. Set the
+variable in the stack's environment (preferred), or replace the
 `${ADMIN_PASSWORD:?...}` line with the password itself before deploying.
-
-Using Portainer before the image is published? Use
-**Stacks → Add stack → Repository** instead: repository URL
-`https://github.com/porkmagus/conanexileslegacy`, reference `refs/heads/main`,
-compose path `deploy/portainer/stack.build.yml`. It builds on your Docker host
-and behaves identically.
 
 ### Option 2 — Docker Compose on the host
 
