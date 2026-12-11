@@ -3,9 +3,10 @@
 Branch: `feat/production-readiness`, branched from `master` at baseline
 **`e22f7caa4df3945b7dda8f89b224ebc417571bf7`** (2026-12-11).
 
-Status: **implementation complete, native acceptance gates pending.** Nothing is
-merged, tagged or published. The image builds and the container test suite
-passes; the game itself has not been run from this branch.
+Status: **implementation complete, CI green, native acceptance gates pending.**
+Nothing is merged, tagged or published. The image builds and the container test
+suite passes on a native amd64 runner; the game itself has not been run from
+this branch.
 
 ## Milestone A — test harness and runtime stability
 
@@ -95,6 +96,7 @@ passes; the game itself has not been run from this branch.
 | Compose, no password | `docker compose run --rm conan config` | exit **78**, `ADMIN_PASSWORD is required` |
 | Compose, with password | `docker compose run --rm conan config` twice | exit 0, second run idempotent |
 | Compose validation | `docker compose config --quiet` on root + 4 examples | ok |
+| GitHub Actions CI | run `48734345958` on `feat/production-readiness` | **4/4 jobs green** (static, unit, amd64 image + integration + Trivy, entrypoint/compose smoke) |
 
 Integration suite covers: image inventory (no supervisor/Redis/VNC, Wine, Xvfb,
 UTF-8), per-script syntax, config write + idempotency, secret-free debug log,

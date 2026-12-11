@@ -8,15 +8,15 @@ client. **The image is not production-ready until both pass.**
 
 | Gate | Where | Status |
 | --- | --- | --- |
-| Ruff, Python compiles | `.github/workflows/ci.yml` → static | passes locally |
-| `bash -n` on every script, ShellCheck | static | passes locally |
-| Compose validation (root + all examples) | static | passes locally |
-| No secrets/build output committed | static | passes locally |
-| Unit tests | `unit` | 135 pass locally |
-| Image builds for `linux/amd64` | `image` | passes locally (Rosetta emulation) |
-| Container integration suite | `image` | passes locally |
-| Vulnerability scan (advisory) | `image` | runs in CI |
-| Entrypoint/compose smoke | `compose-smoke` | passes locally |
+| Ruff, Python compiles | `.github/workflows/ci.yml` → static | green in CI |
+| `bash -n` on every script, ShellCheck | static | green in CI |
+| Compose validation (root + all examples) | static | green in CI |
+| No secrets/build output committed | static | green in CI |
+| Unit tests | `unit` | green in CI (135 tests, Python 3.12) |
+| Image builds for `linux/amd64` | `image` | green in CI on a native amd64 runner |
+| Container integration suite | `image` | green in CI (26 checks) |
+| Vulnerability scan (advisory) | `image` | green in CI |
+| Entrypoint/compose smoke | `compose-smoke` | green in CI |
 
 `latest` is never published by CI. Publishing is a separate workflow with a
 protected environment, described below.
