@@ -34,8 +34,8 @@ Scalability|\
 ServerSettings\
 "
 
-# Matchgroup 3 can be unspecific like that, because Keys have no "_" in Exiles Config
-_env_regex="CONANEXILES_([a-zA-Z]+)_(.*)_(.*)=(.*)"
+# Sections cannot contain underscores in this environment convention; keys may.
+_env_regex="^CONANEXILES_([a-zA-Z]+)_([^_]+)_([^=]+)=(.*)$"
 
 init_master_server_instance() {
     [[ $CONANEXILES_MASTERSERVER == 1 ]] && redis_cmd_proxy redis_set_master_server_instance

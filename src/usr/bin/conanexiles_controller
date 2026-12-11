@@ -18,14 +18,19 @@ MODS_INSTALL_SCRIPT="/tmp/mods-install.sh"
 MODS_MODLIST_FILE="/conanexiles/ConanSandbox/Mods/modlist.txt"
 
 
+parse_legacy_build() {
+    awk -F '"' -v branch="$LEGACY_BRANCH" '
+        $2 == "branches" { branches=1; next }
+        branches && $2 == branch { selected=1; next }
+        selected && $2 == "buildid" && $4 ~ /^[0-9]+$/ { print $4; exit }
+        selected && /^[[:space:]]*}/ { exit }
+    '
+}
+
 function get_available_build() {
-    /steamcmd/steamcmd.sh +login anonymous +app_info_update 1 +app_info_print "$APPID" +quit |
-        awk -F '"' -v branch="$LEGACY_BRANCH" '
-            $2 == "branches" { branches=1; next }
-            branches && $2 == branch { selected=1; next }
-            selected && $2 == "buildid" && $4 ~ /^[0-9]+$/ { print $4; exit }
-            selected && /^[[:space:]]*}/ { exit }
-        '
+    local info
+    info=$(/steamcmd/steamcmd.sh +login anonymous +app_info_update 1 +app_info_print "$APPID" +quit) || return 1
+    printf '%s\n' "$info" | parse_legacy_build
 }
 
 function get_installed_build() {
@@ -56,20 +61,21 @@ function start_server() {
         return
     else
         supervisorctl status conanexilesServer | grep RUNNING > /dev/null
-        [[ $? != 0 ]] && supervisorctl start conanexilesServer
+        [[ $? == 0 ]] || supervisorctl start conanexilesServer
     fi
 }
 
 function stop_server() {
-    # stop the server
-    supervisorctl status conanexilesServer | grep RUNNING > /dev/null
-    [[ $? == 0 ]] && supervisorctl stop conanexilesServer
-
-    # wait until the server process is gone
-    while ps axg | grep -F 'ConanSandboxServer' | grep -v -F 'grep' > /dev/null; do
-      notifier_error "Seems I can't stop the server. Help me!"
-      sleep 5
+    if supervisorctl status conanexilesServer | grep -Eq 'RUNNING|STARTING'; then
+        supervisorctl stop conanexilesServer || return 1
+    fi
+    local i
+    for ((i=0; i<30; i++)); do
+        [[ $(check_server_running) == 1 ]] && return 0
+        sleep 2
     done
+    notifier_error 'Server still running; refusing to update'
+    return 1
 }
 
 function update_server() {
@@ -98,10 +104,11 @@ function backup_server() {
     fi
 
     # Never replace an earlier backup or copy a parent into itself.
-    _dst="${_dst}.$(date -u +%Y%m%dT%H%M%S).$"
+    [[ -d "$_src" ]] || return 0
+    _dst=$(mktemp -d "${_dst}.XXXXXXXX") || return 1
     # backup current build db and config
     if [ -d "$_src" ]; then
-        cp -a "$_src" "$_dst"
+        cp -a "$_src/." "$_dst/"
 
         # Was backup successfull ?
         if [ $? -eq 0 ]; then
@@ -115,6 +122,7 @@ function backup_server() {
 
 start_shutdown_timer() {
     _t_val="$1"
+    [[ "$_t_val" =~ ^[0-9]+$ ]] || _t_val=15
     _i=0
 
     while true; do
@@ -140,7 +148,7 @@ function do_update() {
     if [[ $1 != 1 ]]; then
         [[ -z "${CONANEXILES_UPDATE_SHUTDOWN_TIMER}" ]] && CONANEXILES_UPDATE_SHUTDOWN_TIMER=15
         start_shutdown_timer "${CONANEXILES_UPDATE_SHUTDOWN_TIMER}"
-        stop_server
+        stop_server || return 1
         sleep "$SHUTDOWN_TIME_MULTI_NODE"
     fi
     backup_server || return 1
@@ -224,7 +232,10 @@ start_master_loop() {
     done
     while true; do
         if update_check; then
-            until do_update 0; do sleep 60; done
+            if ! do_update 0; then
+                # Retry only when stopped; never update a running server.
+                until stop_server && do_update 1; do sleep 60; done
+            fi
         fi
         if [[ $(check_server_running) == 1 ]]; then
             start_server
@@ -251,6 +262,8 @@ start_slave_loop() {
         sleep 10
     done
 }
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return 0; fi
 
 # notifier_info "Global Master Server Instance: `get_master_server_instance`"
 
