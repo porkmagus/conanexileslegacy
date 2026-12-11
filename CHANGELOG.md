@@ -95,6 +95,8 @@ Publishing the candidate and promoting it are owner-controlled steps in the
   restarts; missed slots require a known previous handling time.
 - The maintenance plan state is persisted on every transition instead of waiting
   for the five-second status sample, so `conand status` never shows a stale plan.
+- Entrypoint setup logs go to stderr, so `docker run <image> conand … --json`
+  produces parseable stdout instead of mixing progress lines into the JSON.
 
 ### Known limitations
 
