@@ -1,55 +1,76 @@
-# Conan Exiles Legacy — Dedicated Server for Docker
+<p align="center">
+  <img src="assets/hero.svg" alt="Conan Exiles Legacy — a bronze wordmark in front of a dark desert fortress" width="100%">
+</p>
 
-The **Legacy (UE4)** Conan Exiles dedicated server, in one container on any Linux AMD64 host.
-No Steam account, no Windows VM, no external database, no web panel to babysit.
+<h1 align="center">Conan Exiles Legacy</h1>
 
-[![CI](https://github.com/porkmagus/conanexileslegacy/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/porkmagus/conanexileslegacy/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Platform: linux/amd64](https://img.shields.io/badge/platform-linux%2Famd64-lightgrey)](#requirements)
+<p align="center">
+  <strong>The UE4 Conan Exiles dedicated server that runs like infrastructure.</strong><br>
+  One container. Verified Legacy installs. Atomic Workshop mods. Real backups. Player-aware restarts.
+</p>
 
-[Quick start](#quick-start) · [Configuration](#configuration) · [Mods](#mods) · [Backups](#backups-and-restore) · [Upgrading](#upgrading) · [Troubleshooting](#troubleshooting) · [Documentation](#documentation)
+<p align="center">
+  <a href="https://github.com/porkmagus/conanexileslegacy/actions/workflows/ci.yml"><img src="https://github.com/porkmagus/conanexileslegacy/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+  <a href="https://github.com/porkmagus/conanexileslegacy/pkgs/container/conanexileslegacy"><img src="https://img.shields.io/badge/image-ghcr.io%2Fporkmagus%2Fconanexileslegacy%3Alatest-C98A3C?logo=docker&logoColor=white" alt="Container image: ghcr.io/porkmagus/conanexileslegacy:latest"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/published-1.0.0--rc.1-C98A3C" alt="Published image: 1.0.0-rc.1"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-E7DCC7" alt="License: MIT"></a>
+  <a href="#requirements"><img src="https://img.shields.io/badge/platform-linux%2Famd64-2A3038" alt="Platform: linux/amd64"></a>
+  <a href="https://github.com/porkmagus/conanexileslegacy/issues"><img src="https://img.shields.io/badge/support-issues-E7DCC7" alt="Support: GitHub issues"></a>
+</p>
 
-> **This is the Legacy server.** It downloads Steam app `443030` from the
-> `conan-exiles-legacy` beta branch and runs the Windows binaries through Wine.
-> **Enhanced (UE5) clients cannot join it**, and the container refuses to start
-> if the Legacy branch is unavailable rather than quietly installing Enhanced.
->
-> **Image status: not published yet.** `ghcr.io/porkmagus/conanexileslegacy` does
-> not exist at the time of writing. Both quick-start paths below work today by
-> building the image locally, which is one extra flag or one different stack.
+<p align="center">
+  <a href="#start-here">Start here</a> ·
+  <a href="#portainer">Portainer</a> ·
+  <a href="#docker-compose">Docker Compose</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#mods">Mods</a> ·
+  <a href="#automation">Automation</a> ·
+  <a href="#backups">Backups</a> ·
+  <a href="#help">Help</a>
+</p>
 
-## Quick start
+> [!IMPORTANT]
+> **This is the Legacy (UE4) server.** It installs Steam app `443030` from the
+> `conan-exiles-legacy` branch and runs the Windows binaries through Wine.
+> **Enhanced (UE5) clients cannot join it.** The container refuses to start if the
+> Legacy branch is unavailable rather than quietly installing Enhanced.
 
-You need a Linux **AMD64** host with Docker Engine 24+ and Compose v2, and the
-three UDP ports free. Everything else has a default.
+> [!NOTE]
+> **Release status.** `ghcr.io/porkmagus/conanexileslegacy:latest` points at the
+> published `1.0.0-rc.1` image, the build exercised against the real Legacy depot
+> on a native AMD64 host. `main` carries the v1.1 runtime; features marked
+> **v1.1** ship in the next candidate image. There is no GitHub Release or git tag
+> yet — the registry is the source of truth. Details:
+> [release checklist](docs/release-checklist.md).
 
-### Option 1 — Portainer
+## Start here
 
-There are two variants. Which one you use depends on whether the image exists yet.
+You need a Linux **AMD64** host with Docker Engine 24+ (Compose v2 for the CLI
+path), three free UDP ports, and about 10 GB of disk. Everything else has a
+working default. **`ADMIN_PASSWORD` is the only setting you must provide.**
 
-**Today (image unpublished): build from this repository.** Portainer runs the
-build on your Docker host; nothing is pulled from GHCR.
+1. Pick a stack below and deploy it.
+2. Wait for `state: ready` in the log — the world is loaded and the query port is
+   answering.
+3. Connect a **Legacy (UE4)** client to `Direct Connect` → `<host-ip>:7777`.
 
-1. Portainer → **Stacks** → **Add stack** → **Repository**.
-2. Repository URL `https://github.com/porkmagus/conanexileslegacy`, reference
-   `refs/heads/main`, compose path `deploy/portainer/stack.build.yml`.
-3. Open **Environment variables** and add `ADMIN_PASSWORD` (8 characters is the
-   enforced minimum; 16+ is what you want).
-4. **Deploy.** The build takes a few minutes, then the server downloads ~4.5 GB.
-5. Open the container log and wait for `state: ready`
-   (see [when it is ready](#when-is-it-ready)).
+The first start downloads roughly 4.5 GB of Legacy depot files. That is the
+honest timeline: a cold server is a few minutes of downloading plus a minute of
+world boot, not a five-second install.
 
-**Once the image is published: paste this stack.** Stacks → Add stack →
-**Web editor**, name it, paste the file below, add `ADMIN_PASSWORD` under
-Environment variables, deploy.
+### Portainer
+
+Portainer → **Stacks** → **Add stack** → **Web editor**. Name it `conan`, paste
+the stack below, add `ADMIN_PASSWORD` under **Environment variables**, then
+**Deploy the stack**. No `.env` file and no Git clone are required.
 
 <!-- portainer-stack:start -->
 ```yaml
 # Conan Exiles Legacy — paste-ready Portainer stack (Docker Standalone only).
-# Setup steps are in the repository README, under "Quick start".
+# Setup steps are in the README, under "Portainer".
 #
-# The image is not published yet. Until it is, use the build-from-repository
-# stack in this folder instead (Stacks -> Repository -> deploy/portainer/stack.build.yml).
+# `latest` is the moving release tag. Pin a version tag such as :1.0.0-rc.1 for a
+# reproducible deployment, or keep :latest to follow releases automatically.
 #
 # Do not publish port 25575 unless you have enabled RCON with a strong password
 # and restricted it to a private network.
@@ -85,95 +106,70 @@ volumes:
 ```
 <!-- portainer-stack:end -->
 
+Set `TZ` to your IANA timezone (for example `America/Chicago`) before deploying;
+scheduled restarts and log timestamps use it. `PINGER_PORT` must always be
+`GAME_PORT + 1` — the game binds that neighbour itself.
+
 If your Portainer version does not pass stack variables through to Compose, the
 deploy will say `required variable ADMIN_PASSWORD is missing a value`. Set the
 variable in the stack's environment (preferred), or replace the
-`${ADMIN_PASSWORD:?...}` line with the password itself before deploying.
+`${ADMIN_PASSWORD:?...}` line with the password itself before deploying. Do not
+commit that file anywhere.
 
-### Option 2 — Docker Compose on the host
+### Docker Compose
 
 ```bash
 git clone https://github.com/porkmagus/conanexileslegacy.git
 cd conanexileslegacy
-cp .env.example .env          # set ADMIN_PASSWORD (required), optionally SERVER_NAME, TZ, PUID/PGID
-docker compose -f docker-compose.yml -f docker-compose.build.yml up -d
+cp .env.example .env
+# edit .env: set ADMIN_PASSWORD, TZ, SERVER_NAME, and any gameplay values
+docker compose up -d
 ```
 
-The second `-f` builds the image locally. **Once the image is published, drop it**:
+That pulls `ghcr.io/porkmagus/conanexileslegacy:latest`. To pin a version, set
+`image: ghcr.io/porkmagus/conanexileslegacy:1.0.0-rc.1` in `docker-compose.yml`
+or override it in a local compose file. To build this branch instead:
 
 ```bash
-docker compose up -d          # pulls ghcr.io/porkmagus/conanexileslegacy:latest
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
-While the image is unpublished, add the same `-f docker-compose.build.yml` to any
-`docker compose run …` command in this README: `run` creates a new container, so
-it needs the locally built image too. `exec`, `logs`, `stop` and `up` do not.
-
-The first build takes a few minutes; the Steam download is ~4.5 GB; the first
-world boot takes another minute or two. That is the honest timeline — it is not
-a five-minute server on a cold cache.
-
-### When is it ready?
+Watch it come up:
 
 ```bash
-docker compose logs -f conan          # (Portainer: container log)
+docker compose logs -f conan
 docker compose exec conan conand status
 ```
 
-Wait for these, in order:
+Wait for `steam update verified`, then `state: starting`, then `state: ready`.
+`ready` means the game answered its Steam query port (A2S) — not merely that a
+Wine process exists.
 
-```
-steam update verified build=24269196
-state: starting
-state: ready
-```
-
-`ready` means the server answered its Steam query port — the world is loaded.
-`conand status` shows the same state, the build, the player count and whether the
-query check is fresh. While it is still installing you will see `installing`.
-
-### Connect
-
-In a **Legacy (UE4)** Conan Exiles client: **Direct Connect** to
-`<server-ip>:7777` (or your `GAME_PORT`). The server name defaults to
-*Conan Exiles Legacy*. Enhanced clients will not see or join it.
-
-## Requirements
+### Requirements
 
 | Resource | Minimum | Recommended | Measured |
 | --- | --- | --- | --- |
 | CPU | 2 modern x86-64 cores | 4+ cores, fast single-thread | boots in ~50 s on an i5-12400 |
 | RAM | 8 GB | 16 GB, more with mods | **5.0 GiB** resident, 0 players, 20 slots |
-| Disk | 15 GB | 25 GB | **4.5 GB** server depot + Wine prefix + world + backups |
-| Architecture | linux/amd64 only | — | ARM is not supported |
-| Docker | Engine 24+, Compose v2 | current stable | Compose v5 tested |
+| Disk | 15 GB | 25 GB | **4.5 GB** depot + Wine prefix + world + backups |
+| Architecture | `linux/amd64` only | — | ARM is not supported |
+| Docker | Engine 24+, Compose v2+ | current stable | Compose v5 tested |
 
-Measured on the acceptance run ([build `24269196`](docs/development/acceptance-server3.md)),
-one vanilla server, no players. Mods raise both RAM and disk; back up before
-adding a large stack. The ~4.5 GB figure is this Legacy depot; the 15–20 GB
-numbers quoted elsewhere belong to Enhanced servers and do not apply here.
+Measured on the v1.0 acceptance run (build `24269196`, one vanilla server, no
+players). Mods raise RAM and disk; back up before adding a large stack. The
+15–20 GB figures quoted elsewhere belong to Enhanced servers and do not apply.
 
 ## What you get
 
-- **Legacy-only, verified installs.** Build ID, Steam manifest, beta branch and
-  the shipping executable must all agree before the server starts.
-  [Details](docs/architecture.md)
-- **Updates that cannot run over a live server.** SteamCMD is serialised, journaled
-  and verified; an interrupted update either recovers or refuses to launch.
-- **Workshop mods in a fixed order, activated atomically.** One generation is
-  staged, then `modlist.txt` is swapped in a single rename — a failed download
-  keeps the previous mod set. [Mods](docs/mods.md)
-- **Backups that are actually consistent.** SQLite's backup API, checksums, a
-  manifest, retention, and an offline restore that writes a safety archive first.
-  [Backups](docs/backups-and-restore.md)
-- **A real health check.** `healthy` means the query port answered, not that a
-  Wine process exists. `docker stop` saves the world and says whether it could
-  confirm it.
-- **Crash recovery with a brake.** Exponential backoff, then it stops restarting
-  and stays inspectable instead of thrashing.
-- **Non-root.** The game runs as `PUID:PGID`; the entrypoint drops capabilities
-  and adopts volume ownership once. [Security](docs/security.md)
-- **Boring, readable logs.** One timestamped line per event, secrets redacted.
+|  |  |
+| --- | --- |
+| <img src="assets/icon-legacy.svg" width="38" alt="Legacy icon"> **Verified Legacy installs**<br>Build id, Steam manifest, beta branch and shipping executable must all agree before launch. No silent Enhanced fallback. | <img src="assets/icon-workshop.svg" width="38" alt="Workshop icon"> **Workshop collections + atomic mods** <sup>v1.1</sup><br>Resolve a public collection in author order, hash every pak, stage a new generation, swap `modlist.txt` in one rename. A failed download keeps the old set. |
+| <img src="assets/icon-backup.svg" width="38" alt="Backup icon"> **Backups that are consistent**<br>SQLite's backup API, per-file checksums, a manifest, retention, and an offline restore that writes a safety archive first. | <img src="assets/icon-automation.svg" width="38" alt="Automation icon"> **Player-aware maintenance** <sup>v1.1</sup><br>Scheduled restarts that wait for an empty server, countdown announcements over RCON, deferral deadlines, and one coalesced plan per stop. |
+| <img src="assets/icon-health.svg" width="38" alt="Health icon"> **A health check that means something**<br>`healthy` requires the query port to answer. `docker stop` saves the world and tells you whether it could confirm the save. | <img src="assets/icon-security.svg" width="38" alt="Security icon"> **Non-root, secret-aware, boring logs**<br>The game runs as `PUID:PGID`, capabilities are dropped, secrets are redacted, and every line is timestamped. |
+
+Also included: optional Discord webhook events <sup>v1.1</sup>, crash backoff
+with a hard brake, an update journal that refuses to launch a half-written
+depot, and no Redis, supervisor, web panel, database or external service.
 
 ## Configuration
 
@@ -184,27 +180,29 @@ Everything is environment variables. `ADMIN_PASSWORD` is the only required one.
 | `ADMIN_PASSWORD` | — (**required**) | In-game admin password, 8+ chars, not a placeholder |
 | `SERVER_NAME` | `Conan Exiles Legacy` | Name in the server browser |
 | `SERVER_PASSWORD` | empty | Join password; empty means open |
-| `MAX_PLAYERS` | `20` | Player cap, applied on the launch command |
-| `GAME_PORT` / `PINGER_PORT` / `QUERY_PORT` | `7777` / `7778` / `27015` | UDP ports; `PINGER_PORT` must be `GAME_PORT+1` |
+| `MAX_PLAYERS` | `20` | Player cap, passed on the launch command |
+| `GAME_PORT` / `PINGER_PORT` / `QUERY_PORT` | `7777` / `7778` / `27015` | UDP ports; `PINGER_PORT` must be `GAME_PORT + 1` |
+| `TZ` | `UTC` | IANA timezone for logs, schedules and countdowns |
 | `MOD_IDS` | unset | Ordered Workshop ids; see [Mods](#mods) |
-| `TZ` | `UTC` | Container and log timezone |
-| `PUID` / `PGID` | `1000` / `1000` | Unix ids the game runs as |
-| `PVP_ENABLED`, `XP_MULTIPLIER`, `HARVEST_MULTIPLIER` | unset | Basic gameplay, applied only when set |
-| `BACKUP_ENABLED` / `BACKUP_INTERVAL` / `BACKUP_RETENTION` | `true` / `21600` / `7` | Scheduled backups |
+| `MOD_COLLECTION_ID` | unset | One public Workshop collection <sup>v1.1</sup>; mutually exclusive with `MOD_IDS` |
+| `RESTART_SCHEDULE` | unset | Local `HH:MM` restart times <sup>v1.1</sup> |
+| `MAINTENANCE_PLAYER_POLICY` | `immediate` | `immediate`, `empty` or `defer` <sup>v1.1</sup> |
+| `DISCORD_WEBHOOK_URL` | unset | Optional event webhook <sup>v1.1</sup>; use `DISCORD_WEBHOOK_URL_FILE` for a mounted secret |
+| `BACKUP_ENABLED` / `BACKUP_INTERVAL` / `BACKUP_RETENTION` | `true` / `21600` / `7` | Scheduled backups: every 6 h, keep 7 |
 
 Two rules explain the rest:
 
 - **Unset is not empty.** A variable you do not set never touches the INI files,
   so hand-edited settings survive. `MOD_IDS=` (empty) is an explicit request to
   remove managed mods; leaving it out preserves the list.
-- **Only the keys these variables map to are written.** Everything else in
-  `ServerSettings.ini`/`Engine.ini` is yours. The upstream
+- **Only the mapped keys are written.** Everything else in `ServerSettings.ini`
+  and `Engine.ini` is yours. The upstream
   `CONANEXILES_<File>_<Section>_<Key>` override still works for any other key.
 
 A minimal `.env`:
 
 ```dotenv
-ADMIN_PASSWORD=*** long random value>
+ADMIN_PASSWORD=<a long random value>
 SERVER_NAME=Friday Night Exiles
 TZ=America/Chicago
 MAX_PLAYERS=20
@@ -218,62 +216,84 @@ Worth knowing:
 - `MAX_PLAYERS` is passed as `-MaxPlayers=`; the matching `Engine.ini` key is
   written too but this build ignores it on its own (verified live).
 
-Full reference, accepted values and the exact INI mapping:
+Full reference, accepted ranges, presence semantics and the INI mapping:
 [docs/configuration.md](docs/configuration.md).
-
-## Networking
-
-| Port | Protocol | Purpose |
-| --- | --- | --- |
-| `7777` | UDP | Game traffic |
-| `7778` | UDP | Server-list pinger (**always game port + 1**) |
-| `27015` | UDP | Steam query / A2S (also used by the health check) |
-| `25575` | TCP | RCON — **private, not published** |
-
-Open the three UDP ports on the host firewall and forward them if the server is
-behind NAT. Direct connect works with just those; **a public server-browser entry
-additionally needs the ports forwarded at the WAN edge** — the container cannot
-make that happen, and this project does not promise listing.
-
-Changing the game port means changing its neighbour too:
-
-```dotenv
-GAME_PORT=7800
-PINGER_PORT=7801
-QUERY_PORT=27016
-```
-
-…and updating the published mappings to match. The runtime refuses to start if
-`PINGER_PORT` is not `GAME_PORT+1`, because that mismatch would silently
-black-hole pings. Ports must also be free — a second Conan server on the same host
-needs a block at least two ports away.
-
-RCON is off by default and never published by the shipped compose files. If you
-enable it, give it a strong password and reach it through `docker compose exec`,
-an SSH tunnel, or a private network — never the public internet.
 
 ## Mods
 
+Pick **one** source of truth. Setting both is a configuration error.
+
 ```dotenv
-MOD_IDS=880454836             # comma separated, in load order
+# A public Workshop collection (no Steam account or API key needed)
+MOD_COLLECTION_ID=3051482503
 ```
 
-The ids are downloaded with SteamCMD, verified, and materialised into an
-immutable generation; `modlist.txt` points at it and is swapped atomically. A
-failed item leaves the previous generation running.
+```dotenv
+# Or an explicit ordered list
+MOD_IDS=880454836,1369802940
+```
 
-- Leave `MOD_IDS` **out** to keep a hand-managed `modlist.txt`.
-- Set `MOD_IDS=` (empty) to remove managed mods.
-- `880454836` (Pippi) is a long-standing Legacy-compatible server-side mod and
-  the one used in acceptance. SteamCMD can prove a mod downloaded and is listed
-  in order — it cannot prove compatibility with Legacy or with your other mods.
-  Test new stacks on a copy of the world.
-- `MOD_UPDATE_CHECK=true` re-downloads items each update tick to detect mod
-  updates; it costs bandwidth.
+The author's collection order is preserved (`sortorder`, gaps included), never
+sorted by id or popularity. Nested collections, wrong-app items and private or
+removed items are reported explicitly; they never silently shrink your stack.
+Clearing an existing set requires `MOD_ALLOW_EMPTY=true`, and skipping an
+unusable item requires `MOD_SKIP_UNAVAILABLE=true`.
+
+Preview a collection without touching the running world:
+
+```bash
+docker compose exec conan conand mods collection 3051482503
+docker compose exec conan conand mods status --json
+docker compose exec conan conand mods plan
+```
+
+A failed activation keeps the previous generation and the server keeps running on
+it. A mod that downloads is not proof it is compatible with Legacy or with your
+other mods — test a new stack on a copy of the world with a modded client before
+switching the live server.
 
 More: [docs/mods.md](docs/mods.md).
 
-## Data, upgrades and recovery
+## Automation
+
+```dotenv
+TZ=America/Chicago
+RESTART_SCHEDULE=06:30,18:30
+RESTART_DAYS=mon,wed,fri
+MAINTENANCE_WARN_MINUTES=15,5,1
+MAINTENANCE_PLAYER_POLICY=empty
+MAINTENANCE_MAX_DEFER_SECONDS=3600
+```
+
+- Times are wall time in `TZ`. Spring-forward times are skipped; fall-back times
+  run once. A slot missed while the container was down is not replayed.
+- `immediate` restarts at the due time, exactly like the old update behaviour.
+- `empty` waits for an empty server up to the deadline, then requeues once and
+  skips unless `MAINTENANCE_FORCE_AFTER_DEFER=true`.
+- `defer` waits for the next scheduled slot if players are online; it never
+  forces a restart with players on.
+- An unknown or stale player count is **not** treated as zero.
+- Countdowns are broadcast over RCON only when RCON is enabled privately. The
+  port is never published by a shipped compose file.
+
+```bash
+docker compose exec conan conand maintenance status --json
+docker compose exec conan conand maintenance request --reason "emergency patch"
+docker compose exec conan conand maintenance cancel
+```
+
+Optional Discord notifications, off unless a webhook is set:
+
+```dotenv
+DISCORD_WEBHOOK_URL_FILE=/run/secrets/discord_webhook
+DISCORD_EVENTS=ready,maintenance,countdown,update,mods,backup,crash,stopped
+```
+
+`conand notify test` is a dry run; `conand notify test --yes` sends exactly one
+message. The URL never appears in logs or status output. More:
+[docs/automation.md](docs/automation.md) · [docs/notifications.md](docs/notifications.md).
+
+## Backups
 
 | Path | Contents | Keep |
 | --- | --- | --- |
@@ -281,49 +301,50 @@ More: [docs/mods.md](docs/mods.md).
 | `/wine` | Wine prefix | yes (recreating is slow, not harmful) |
 | `/backups` | World archives | yes |
 
-The default compose file uses named volumes `legacy_data`, `legacy_wine`,
+The default compose file uses named volumes `legacy_data`, `legacy_wine` and
 `legacy_backups`.
-
-**Updating the container** (image) and **updating the game** (Steam) are different
-things. The image updates itself: `AUTO_UPDATE=true` checks Steam every 30 minutes,
-stops the server, backs up, downloads, verifies, re-applies mods and starts again.
-To do it by hand:
-
-```bash
-docker compose exec conan conand update --check   # is a new Legacy build out?
-docker compose exec conan conand update           # stop → backup → update → start
-docker pull ghcr.io/porkmagus/conanexileslegacy:latest && docker compose up -d
-```
-
-**Backups** run every 6 hours and on shutdown, keeping 7 archives:
 
 ```bash
 docker compose exec conan conand backup --reason manual
 docker compose exec conan conand backups list
+docker compose exec conan conand backups verify /backups/<archive>.tar.gz
 docker compose stop
 docker compose run --rm conan restore /backups/<archive>.tar.gz --yes
 ```
 
-Restore only works with the server stopped, and always writes a `pre-restore`
-archive first. Full procedure: [docs/backups-and-restore.md](docs/backups-and-restore.md).
+Restore only works with the server stopped and always writes a `pre-restore`
+safety archive first.
 
+**Container image vs game files.** Pulling a new image does not update the game;
+pulling the game does not update the image. The runtime updates the game itself:
+`AUTO_UPDATE=true` checks Steam every 30 minutes, stops the server, backs up,
+downloads, verifies and starts again. To do it by hand:
+
+```bash
+docker compose exec conan conand update --check
+docker compose exec conan conand update
+docker pull ghcr.io/porkmagus/conanexileslegacy:latest
+docker compose up -d
+```
+
+> [!WARNING]
 > **Never run `docker compose down -v` on a server you care about.** It deletes
 > the volumes, including the world. `down` without `-v` is safe.
 
-Coming from the upstream Alinmear image or an earlier release of this project?
-[docs/migration.md](docs/migration.md) covers volume reuse, root-owned volumes and
-the old `conan_*` volume names.
+Full procedure: [docs/backups-and-restore.md](docs/backups-and-restore.md).
+Moving from the upstream image or from v1.0: [docs/migration.md](docs/migration.md).
 
-## Troubleshooting
+## Help
 
 | Symptom | First thing to check |
 | --- | --- |
 | Container exits with code 78 | Configuration. The log lists every bad value; `ADMIN_PASSWORD` is the usual one. |
-| `installing` for a long time | Steam connectivity and disk space. `docker compose exec conan conand status` shows the build being fetched. |
+| `installing` for a long time | Steam connectivity and disk space. `conand status` shows the build being fetched. |
 | `starting` but never `ready` | A mod failing to load, a port conflict, or a very large world. Check the game log tail and `conand status`. |
-| `unhealthy` during a crash | Expected: `degraded` is unhealthy by design. Read the log first; orchestrator auto-heal is covered in [troubleshooting](docs/troubleshooting.md). |
-| Mods missing after a restart | `MOD_IDS` is set and the list changed, or it was cleared. `conand status` shows the active generation. |
-| Save not confirmed on stop | The server exited before writing. The newest scheduled backup is the fallback; raise `SHUTDOWN_TIMEOUT` if it recurs. |
+| Scheduled restart did not run | `conand maintenance status --json`; a slot missed while the container was down is deliberately skipped. |
+| Collection fails to resolve | Make it public, or use `MOD_IDS`. Existing mods keep running unless this is a fresh install. |
+| Mods missing after a restart | `MOD_IDS` is set and the list changed, or it was cleared. `conand mods status` shows the active generation. |
+| Save not confirmed on stop | The server exited before writing. The newest backup is the fallback; raise `SHUTDOWN_TIMEOUT` if it recurs. |
 
 ```bash
 docker compose logs --tail 100 conan
@@ -331,43 +352,41 @@ docker compose exec conan conand status --json
 docker compose exec conan conand backups list
 ```
 
-Deeper: [docs/troubleshooting.md](docs/troubleshooting.md).
+A healthy server is not a server-browser listing. **Direct connect works with the
+three UDP ports forwarded; a public listing additionally needs WAN forwards at
+your edge.** This project cannot create those and does not promise them.
 
 ## Documentation
 
-| Guide | For |
-| --- | --- |
-| [docs/index.md](docs/index.md) | Documentation map — start from the task you have |
-| [docs/configuration.md](docs/configuration.md) | Every variable, INI mapping, precedence |
-| [docs/mods.md](docs/mods.md) | Workshop behaviour, generations, manual lists |
-| [docs/backups-and-restore.md](docs/backups-and-restore.md) | Schedule, retention, restore, disaster recovery |
-| [docs/migration.md](docs/migration.md) | From upstream, from the previous release, root-owned volumes |
-| [docs/troubleshooting.md](docs/troubleshooting.md) | States, log lines, common failures |
-| [docs/security.md](docs/security.md) | Threat model, secrets, RCON, hardening |
-| [docs/architecture.md](docs/architecture.md) | How the runtime works and why |
-| [docs/release-checklist.md](docs/release-checklist.md) | Acceptance gates and publishing |
-| [docs/release-runbook.md](docs/release-runbook.md) | Publishing a candidate, promotion, anonymous-pull test |
-| [docs/development/](docs/development/) | Progress log and the native acceptance transcript |
+| Start | Configure | Manage | Recover |
+| --- | --- | --- | --- |
+| [Documentation map](docs/index.md) | [Configuration reference](docs/configuration.md) | [Mods and collections](docs/mods.md) | [Backups and restore](docs/backups-and-restore.md) |
+| [Architecture](docs/architecture.md) | [Security and secrets](docs/security.md) | [Automation and schedules](docs/automation.md) | [Troubleshooting](docs/troubleshooting.md) |
+| [Release checklist](docs/release-checklist.md) | [Migration](docs/migration.md) | [Notifications](docs/notifications.md) | [Release runbook](docs/release-runbook.md) |
+
+Development evidence and the v1.1 design contract live under
+[docs/development/](docs/development/).
 
 ## Project
 
-**Status: release candidate.** The runtime, tests and CI are complete and the
-image has been run against the real Steam depot on a native AMD64 host: install,
-configuration, Workshop, restart, crash recovery, save-on-stop and backup/restore
-verified. Three things are still open, and none of them is a code claim:
-completing character creation and a reconnect after restart (G2), a modded client
-joining (G5), and a public server-browser listing, which needs forwarded ports
-(G4). Details: [acceptance transcript](docs/development/acceptance-server3.md).
-The image is not published yet.
+**Status: v1.1 in review.** The v1.0 runtime is published as `1.0.0-rc.1` and was
+exercised against the real Legacy depot on a native AMD64 host: install,
+configuration, Workshop, restart, crash recovery, save-on-stop and backup/restore.
+Three v1.0 acceptance items remain open and are not code claims: completing
+character creation and a reconnect after restart, a modded client joining, and a
+public server-browser listing. The v1.1 runtime adds collection resolution,
+maintenance planning and notifications, with its own gates in the
+[release checklist](docs/release-checklist.md#v11-gates). No gate is silently
+promoted to passed.
 
-- **Support:** bug reports and questions belong in the repository's issue tracker.
-  It is currently disabled — enabling it is a repository setting covered in the
-  [release runbook](docs/release-runbook.md); the templates are already in place.
-- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) — tests first, one subsystem per commit.
+- **Support:** [GitHub issues](https://github.com/porkmagus/conanexileslegacy/issues).
+- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) — tests first, one
+  subsystem per commit.
 - **Security:** [SECURITY.md](SECURITY.md) — private advisory, not a public issue.
 - **License:** MIT. Original image and configuration mechanism by Paul Steinlechner
   ([alinmear/docker-conanexiles](https://github.com/alinmear/docker-conanexiles));
-  see [LICENSE](LICENSE) and the preserved [UPSTREAM.md](UPSTREAM.md).
+  see [LICENSE](LICENSE) and [UPSTREAM.md](UPSTREAM.md).
+- **Artwork:** original vectors in [assets/](assets/README.md), MIT, no game art.
 
 Conan Exiles is a trademark of Funcom. This is an unofficial community project,
 not affiliated with or endorsed by Funcom. No game files are distributed: the

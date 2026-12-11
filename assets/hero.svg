@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 600" width="1600" height="600" role="img" aria-labelledby="title desc">
+  <title id="title">Conan Exiles Legacy — dedicated server for Docker</title>
+  <desc id="desc">A bronze LEGACY wordmark on blackened iron, with a geometric fortress emblem and an abstract desert fortress silhouette.</desc>
+    <defs>
+    <radialGradient id="bg" cx="52%" cy="38%" r="78%">
+      <stop offset="0" stop-color="#1D1812"/>
+      <stop offset="0.55" stop-color="#0C0E11"/>
+      <stop offset="1" stop-color="#060708"/>
+    </radialGradient>
+    <linearGradient id="bronze" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#E8B76B"/>
+      <stop offset="0.45" stop-color="#C98A3C"/>
+      <stop offset="1" stop-color="#8A5A24"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#E8B76B" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#C98A3C" stop-opacity="0.15"/>
+    </linearGradient>
+    <pattern id="grid" width="44" height="44" patternUnits="userSpaceOnUse">
+      <path d="M44 0H0V44" fill="none" stroke="#E7DCC7" stroke-opacity="0.045" stroke-width="1"/>
+    </pattern>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="14" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="26"/>
+    </filter>
+    <linearGradient id="dune" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#241A10"/>
+      <stop offset="1" stop-color="#0A0B0C"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1600" height="600" fill="url(#bg)"/>
+  <rect width="1600" height="600" fill="url(#grid)"/>
+  <circle cx="1180" cy="250" r="300" fill="#C98A3C" opacity="0.055" filter="url(#soft)"/>
+  <path d="M0 520 C260 500 420 548 690 536 C940 524 1120 486 1600 508 V600 H0 Z" fill="url(#dune)"/>
+  <path d="M0 520 C260 500 420 548 690 536 C940 524 1120 486 1600 508" fill="none" stroke="#C98A3C" stroke-opacity="0.35" stroke-width="2"/>
+  <g transform="translate(70 105) scale(0.85)"><path d="M256 20 L470 142 V370 L256 492 L42 370 V142 Z" fill="#12151A" stroke="url(#bronze)" stroke-width="10"/><path d="M256 62 L430 162 V352 L256 452 L82 352 V162 Z" fill="none" stroke="#E7DCC7" stroke-opacity="0.28" stroke-width="3"/><path d="M256 96 L398 178 V338 L256 420 L114 338 V178 Z" fill="#0C0F13" stroke="#C98A3C" stroke-opacity="0.35" stroke-width="2"/><g fill="#1B2027" stroke="url(#bronze)" stroke-width="6"><path d="M178 366 V208 H202 V176 H226 V208 H246 V366 Z"/><path d="M266 366 V208 H290 V176 H314 V208 H334 V366 Z"/></g><path d="M178 366 H334 V392 H178 Z" fill="#1B2027" stroke="url(#bronze)" stroke-width="6"/><path d="M226 392 V336 A30 30 0 0 1 286 336 V392 Z" fill="#05070A" stroke="#C98A3C" stroke-width="5"/><path d="M256 250 V292" stroke="#E8B76B" stroke-width="4" stroke-linecap="round" opacity="0.8"/><circle cx="256" cy="236" r="7" fill="#E8B76B"/><path d="M120 300 H150 M362 300 H392" stroke="#E7DCC7" stroke-opacity="0.25" stroke-width="3" stroke-linecap="round"/></g>
+  <g transform="translate(1120 100) scale(1.0)" opacity="1.0"><path d="M10 430 L10 250 H42 V214 H74 V250 H96 V430 Z" fill="#0E1115" stroke="url(#rim)" stroke-width="2.5"/><path d="M86 430 L86 196 H128 V150 H170 V196 H196 V430 Z" fill="#111419" stroke="url(#rim)" stroke-width="2.5"/><path d="M186 430 L186 268 H222 V226 H258 V268 H284 V430 Z" fill="#0D1014" stroke="url(#rim)" stroke-width="2.5"/><path d="M274 430 L274 300 H300 V264 H326 V300 H344 V430 Z" fill="#0B0E12" stroke="url(#rim)" stroke-width="2.5"/><path d="M0 430 H370" stroke="#C98A3C" stroke-opacity="0.5" stroke-width="2"/><path d="M118 430 V356 A22 22 0 0 1 162 356 V430 Z" fill="#05070A" stroke="#C98A3C" stroke-width="2"/><path d="M148 208 H158 M148 232 H158 M148 256 H158" stroke="#E8B76B" stroke-width="3" stroke-linecap="round" opacity="0.75"/><path d="M40 286 H66 M212 296 H244 M298 316 H330" stroke="#E7DCC7" stroke-opacity="0.18" stroke-width="2"/><path d="M30 430 L52 396 L96 396 L120 430 Z" fill="#0A0C0F" opacity="0.9"/><path d="M250 430 L284 388 L342 388 L370 430 Z" fill="#0A0C0F" opacity="0.9"/></g>
+  <g transform="translate(520 0)">
+    <g transform="translate(0 190)" fill="#E7DCC7" opacity="0.92"><path transform="translate(0.00 0) scale(0.04600 -0.04600)" d="M372 203V159Q372 126 359.5 96.5Q347 67 325 44Q303 21 273.5 7.5Q244 -6 210 -6Q181 -6 151.0 2.0Q121 10 97 30Q73 50 57.5 81.5Q42 113 42 162V554Q42 589 54.0 619.0Q66 649 88 671Q110 693 140.5 705.5Q171 718 208 718Q280 718 325 671Q347 648 359.5 616.5Q372 585 372 548V508H270V542Q270 572 253.0 594.0Q236 616 207 616Q169 616 156.5 592.5Q144 569 144 533V169Q144 138 157.5 117.0Q171 96 206 96Q216 96 227.5 99.5Q239 103 249 111Q258 119 264.0 133.0Q270 147 270 168V203Z"/><path transform="translate(30.72 0) scale(0.04600 -0.04600)" d="M42 544Q42 587 57.0 620.0Q72 653 97 675Q121 696 151.5 707.0Q182 718 213 718Q244 718 274.5 707.0Q305 696 330 675Q354 653 369.0 620.0Q384 587 384 544V168Q384 123 369.0 91.0Q354 59 330 38Q305 16 274.5 5.0Q244 -6 213 -6Q182 -6 151.5 5.0Q121 16 97 38Q72 59 57.0 91.0Q42 123 42 168ZM144 168Q144 131 164.5 113.5Q185 96 213 96Q241 96 261.5 113.5Q282 131 282 168V544Q282 581 261.5 598.5Q241 616 213 616Q185 616 164.5 598.5Q144 581 144 544Z"/><path transform="translate(62.32 0) scale(0.04600 -0.04600)" d="M44 0V712H142L296 283H298V712H400V0H304L148 428H146V0Z"/><path transform="translate(94.74 0) scale(0.04600 -0.04600)" d="M254 249 204 507H202L152 249ZM2 0 161 712H246L405 0H303L273 153H134L104 0Z"/><path transform="translate(125.46 0) scale(0.04600 -0.04600)" d="M44 0V712H142L296 283H298V712H400V0H304L148 428H146V0Z"/><path transform="translate(178.44 0) scale(0.04600 -0.04600)" d="M48 0V712H352V616H150V407H326V311H150V102H352V0Z"/><path transform="translate(207.46 0) scale(0.04600 -0.04600)" d="M-2 0 142 373 9 712H117L194 501L272 712H380L244 373L391 0H283L194 240L106 0Z"/><path transform="translate(237.36 0) scale(0.04600 -0.04600)" d="M51 0V712H153V0Z"/><path transform="translate(258.74 0) scale(0.04600 -0.04600)" d="M48 0V712H150V102H352V0Z"/><path transform="translate(287.76 0) scale(0.04600 -0.04600)" d="M48 0V712H352V616H150V407H326V311H150V102H352V0Z"/><path transform="translate(316.78 0) scale(0.04600 -0.04600)" d="M378 507H276V530Q276 565 259.5 590.5Q243 616 204 616Q183 616 170.0 608.0Q157 600 149 588Q141 575 138.0 558.5Q135 542 135 524Q135 503 136.5 489.0Q138 475 144 464Q150 453 161.5 445.0Q173 437 193 429L271 398Q305 385 326.0 367.5Q347 350 359 327Q370 303 374.0 272.5Q378 242 378 203Q378 158 369.0 119.5Q360 81 340 54Q319 26 285.0 10.0Q251 -6 202 -6Q165 -6 133.0 7.0Q101 20 78 43Q55 66 41.5 96.5Q28 127 28 163V201H130V169Q130 141 146.5 118.5Q163 96 202 96Q228 96 242.5 103.5Q257 111 265 125Q273 139 274.5 158.5Q276 178 276 202Q276 230 274.0 248.0Q272 266 266 277Q259 288 247.5 295.0Q236 302 217 310L144 340Q78 367 55.5 411.5Q33 456 33 523Q33 563 44.0 599.0Q55 635 77 661Q98 687 130.5 702.5Q163 718 208 718Q246 718 277.5 704.0Q309 690 332 667Q378 619 378 557Z"/></g>
+    <g transform="translate(0 360)" fill="url(#bronze)" filter="url(#glow)"><path transform="translate(0.00 0) scale(0.17000 -0.17000)" d="M48 0V712H150V102H352V0Z"/><path transform="translate(69.90 0) scale(0.17000 -0.17000)" d="M48 0V712H352V616H150V407H326V311H150V102H352V0Z"/><path transform="translate(139.80 0) scale(0.17000 -0.17000)" d="M42 544Q42 587 57.0 620.0Q72 653 97 675Q121 696 151.5 707.0Q182 718 213 718Q244 718 274.5 707.0Q305 696 330 675Q354 653 369.0 620.0Q384 587 384 544V508H282V544Q282 581 261.5 598.5Q241 616 213 616Q185 616 164.5 598.5Q144 581 144 544V168Q144 131 164.5 113.5Q185 96 213 96Q241 96 261.5 113.5Q282 131 282 168V302H201V392H384V168Q384 123 369.0 91.0Q354 59 330 38Q305 16 274.5 5.0Q244 -6 213 -6Q182 -6 151.5 5.0Q121 16 97 38Q72 59 57.0 91.0Q42 123 42 168Z"/><path transform="translate(219.22 0) scale(0.17000 -0.17000)" d="M254 249 204 507H202L152 249ZM2 0 161 712H246L405 0H303L273 153H134L104 0Z"/><path transform="translate(295.41 0) scale(0.17000 -0.17000)" d="M372 203V159Q372 126 359.5 96.5Q347 67 325 44Q303 21 273.5 7.5Q244 -6 210 -6Q181 -6 151.0 2.0Q121 10 97 30Q73 50 57.5 81.5Q42 113 42 162V554Q42 589 54.0 619.0Q66 649 88 671Q110 693 140.5 705.5Q171 718 208 718Q280 718 325 671Q347 648 359.5 616.5Q372 585 372 548V508H270V542Q270 572 253.0 594.0Q236 616 207 616Q169 616 156.5 592.5Q144 569 144 533V169Q144 138 157.5 117.0Q171 96 206 96Q216 96 227.5 99.5Q239 103 249 111Q258 119 264.0 133.0Q270 147 270 168V203Z"/><path transform="translate(371.60 0) scale(0.17000 -0.17000)" d="M143 0V301L3 712H111L193 429H195L277 712H385L245 301V0Z"/></g>
+    <rect x="0" y="392" width="438" height="2" fill="#C98A3C" opacity="0.55"/>
+    <text x="2" y="438" font-family="'SFMono-Regular', 'Cascadia Mono', Menlo, Consolas, monospace" font-size="19" font-weight="500" fill="#E7DCC7" letter-spacing="4" opacity="1" text-anchor="start">DEDICATED SERVER FOR DOCKER</text>
+    <text x="2" y="474" font-family="'SFMono-Regular', 'Cascadia Mono', Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="#A99C85" letter-spacing="0.6" opacity="1" text-anchor="start">VERIFIED LEGACY INSTALLS · ATOMIC WORKSHOP MODS</text>
+    <text x="2" y="498" font-family="'SFMono-Regular', 'Cascadia Mono', Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="#A99C85" letter-spacing="0.6" opacity="1" text-anchor="start">REAL HEALTH CHECKS · NON-ROOT GAME PROCESS</text>
+  </g>
+  <text x="70" y="580" font-family="'SFMono-Regular', 'Cascadia Mono', Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="#A99C85" letter-spacing="1.4" opacity="1" text-anchor="start">LINUX / AMD64 · WINE · STEAM 443030 · UE4</text>
+</svg>
