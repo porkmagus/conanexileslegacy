@@ -1,0 +1,164 @@
+# Troubleshooting
+
+Start with the state, not with the last log line:
+
+```bash
+docker compose ps                    # health: starting / healthy / unhealthy
+docker compose exec conan conand status
+docker compose logs --tail 100 conan
+```
+
+`conand status` answers three questions at once: what the runtime thinks it is
+doing, which build is installed versus available, and whether the query port
+answered.
+
+## State reference
+
+| State | What it means | Normal? |
+| --- | --- | --- |
+| `bootstrapping` | reading configuration, checking the install | a second or two |
+| `installing` | SteamCMD is downloading the Legacy branch | first start only, minutes to an hour |
+| `preparing-mods` | workshop items are being staged | first start with mods, or after an update |
+| `starting` | game process launched, waiting for the query port | 1–5 minutes typical |
+| `ready` | A2S answered — the world is loaded | steady state |
+| `degraded` | running but not answering, or the last automation step failed | needs attention |
+| `updating` | planned maintenance: stop → backup → SteamCMD → verify | minutes |
+| `stopping` | planned maintenance: save and exit | under a minute |
+| `stopped` | clean exit | after `docker stop` |
+| `failed` | startup refused | the container exits |
+
+## Common failures
+
+### `ADMIN_PASSWORD is required` / exit code 78
+
+The configuration is invalid. `conand` prints every problem it found in one go.
+Fix `.env` and start again. This is deliberate: a server with a placeholder admin
+password is worse than a server that does not start.
+
+### `SteamCMD returned no app info block` or `cannot read Legacy branch metadata`
+
+SteamCMD could not reach Steam, or the app info output was truncated. The
+container retries (`STEAM_RETRIES`) and then:
+
+- if a **verified** install exists, it keeps running that install and logs
+  `cannot reach Steam; keeping the current install`;
+- if there is no verified install, it fails — there is nothing to run.
+
+Check outbound HTTPS/UDP from the host; corporate proxies and DNS filtering are
+the usual culprits. SteamCMD has no offline mode.
+
+### `branch 'conan-exiles-legacy' is not present`
+
+Steam no longer lists the legacy branch for app 443030, or the app id changed.
+This fork will never fall back to the public (Enhanced) branch: the build would
+be incompatible with Legacy clients and clients would fail to connect with a
+version mismatch. Investigate before changing anything.
+
+### `the game install was left half-updated and cannot be verified`
+
+The container died (or was killed) in the middle of an update. The journal file
+`/conanexiles/.conand/update.json` says what was being installed.
+
+- The runtime retries verification on every start and recovers automatically when
+  the manifest and executable match the expected build.
+- Otherwise it refuses to launch. Restore the `pre-update` archive, or complete
+  the download with `docker compose run --rm conan update`, then start.
+
+Never delete `update.json` to "make it start". That removes the only record of
+what the install was supposed to be.
+
+### Health says `unhealthy` during the first install
+
+Expected. The image's `HEALTHCHECK` reports healthy only when the query port
+answers (or during planned maintenance). `start_period` is one hour; a very slow
+first download can exceed it. It does not affect the server; `conand status`
+shows the truth.
+
+### Server is `starting` forever, process alive
+
+The game is running but never opened its query port. Usual causes:
+
+- world still loading a very large save (check memory; 16 GB recommended),
+- a mod that fails during load (look for the last mod file in the game log),
+- a port conflict: another process owns UDP 7777 or 27015,
+- the install is corrupt — `conand install` re-validates it.
+
+`conand status` shows the query error. `ss -lunp | grep -E '7777|27015'` on the
+host distinguishes a conflict from a stuck load.
+
+### `cannot start Xvfb` / display errors
+
+Wine needs an X display even for a headless server. The image ships Xvfb and
+starts it on `:99`. If you set `XVFB_ENABLED=false`, Wine may fail to initialise
+in ways that look like game bugs. Re-enable it unless you know your Wine build
+does not need a display.
+
+### `… is not writable by 1000:1000`
+
+The volume ownership does not match `PUID`/`PGID` and the entrypoint could not fix
+it (read-only mount, NFS root-squash, SMB without uid mapping). Options:
+
+- set `PUID`/`PGID` to the owner of the files,
+- fix the mount's ownership on the host,
+- for network volumes you manage yourself: `SKIP_OWNERSHIP_FIX=true` and make the
+  export present the right ids.
+
+Do not `chmod 777` the volume.
+
+### Container exits instead of restarting after a crash loop
+
+By design. After five crashes within 30 minutes the runtime stops automatic
+restarts and stays in `degraded`, so you can read the log instead of watching a
+restart loop fill the disk. `docker compose restart conan` clears it — after you
+have found the cause.
+
+### `clean world save could not be confirmed`
+
+The server exited before the world database was written. This is honest
+reporting, not necessarily data loss: the game autosaves periodically
+independently of the container. The newest scheduled backup is the safe fallback.
+
+If it happens on every stop, the shutdown is being cut short: raise
+`SHUTDOWN_TIMEOUT` and the compose `stop_grace_period`, and check that the game is
+not stuck in a save (large worlds take longer).
+
+### Mods are gone after a restart
+
+`MOD_IDS` is set (managed mode) and the list changed, or it was set to empty.
+Check `conand status` for the active generation. In preserve mode the runtime
+never edits `modlist.txt`.
+
+### `Workshop item N produced no .pak file`
+
+Private, removed, or not a Conan mod. Anonymous SteamCMD cannot download it.
+Remove the id or install the pak manually in preserve mode.
+
+## Where things are
+
+| Path | Contents |
+| --- | --- |
+| `/conanexiles/.conand/state.json` → `/run/conand/state.json` | runtime state (JSON) |
+| `/conanexiles/.conand/update.json` | update journal (only during/after an update) |
+| `/conanexiles/.conand/locks/` | `lifecycle.lock`, `steam.lock` |
+| `/conanexiles/.conand/mods/gens/` | mod generations, newest last |
+| `/conanexiles/ConanSandbox/Saved/` | world databases, INIs, logs |
+| `/conanexiles/ConanSandbox/Saved/Logs/` | engine logs, including `ConanSandbox.log` |
+| `/backups/` | world archives + `.sha256` sidecars |
+
+## Useful commands
+
+```bash
+docker compose exec conan conand status --json
+docker compose exec conan conand config            # show what the environment produced
+docker compose exec conan conand update --check
+docker compose exec conan conand backups list
+docker compose exec conan bash -lc 'tail -n 200 /conanexiles/ConanSandbox/Saved/Logs/ConanSandbox.log'
+docker stats --no-stream conan
+```
+
+## Collecting a bug report
+
+Include: `conand status --json`, the last 200 log lines, `docker compose ps`,
+host CPU/RAM/disk, and whether the install/update/mod steps succeeded. Do not
+paste your `.env` — it contains passwords. The runtime redacts secrets in its own
+log, but your compose file and environment do not.

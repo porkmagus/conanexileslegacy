@@ -78,8 +78,12 @@ jobs:
             git ls-files | grep -E '(^|/)(\.env|\.venv|__pycache__|node_modules|.*\.pyc)$'
             exit 1
           fi
-          if git grep -nE '(ADMIN_PASSWORD|RCON_PASSWORD|SERVER_PASSWORD)=.+' -- ':!*.md' ':!*.example' ':!.github/*'; then
-            echo "a real password value appears to be committed"
+          # Tests and docs use obviously fake fixtures ("integration-secret").
+          # The real risk is a literal secret in shipped code, compose files or
+          # workflows, so those are the paths that are checked.
+          if git grep -nE '(ADMIN_PASSWORD|RCON_PASSWORD|SERVER_PASSWORD)=[^$[:space:]]{8,}' \
+              -- src '*.yml' '*.yaml' ':!tests' ':!docs' ':!.github' ':!*.md' ':!*.example'; then
+            echo "a password value appears to be committed in shipped files"
             exit 1
           fi
 

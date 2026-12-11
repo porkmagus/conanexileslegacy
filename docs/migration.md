@@ -1,0 +1,139 @@
+# Migrating an existing server
+
+Three migrations are covered:
+
+1. from the upstream image (`alinmear/docker-conanexiles`),
+2. from the first version of this fork (`fix/legacy-runtime` / `master` before
+   1.0.0),
+3. from a server that ran as root to this non-root runtime.
+
+**Do all of this on a copy first.** The procedure below never touches the
+production server; cloning a volume is cheap compared to losing a world.
+
+## Before you start
+
+```bash
+# on the old host
+docker compose down                      # clean stop, so the world is saved
+docker run --rm -v <old_volume>:/data -v "$PWD":/out alpine \
+  tar -czf /out/world-before-migration.tar.gz -C /data .
+```
+
+Keep that tarball somewhere else until the new server has been played on for a
+few days.
+
+## 1. From the upstream image
+
+Upstream kept everything in one volume mounted at `/conanexiles` (game install,
+`ConanSandbox/Saved`, mods) plus a Redis instance for its master/slave mode.
+
+What this fork expects:
+
+| Path | Required | Notes |
+| --- | --- | --- |
+| `/conanexiles` | yes | Same layout as upstream: install + `ConanSandbox/Saved` + `ConanSandbox/Mods` |
+| `/wine` | recommended | A fresh prefix works; reusing the old one avoids a slow first start |
+| `/backups` | optional | Point it at a new volume |
+
+```yaml
+services:
+  conan:
+    image: ghcr.io/porkmagus/conanexileslegacy:1.0.0
+    volumes:
+      - old_conan_data:/conanexiles
+      - old_wine:/wine
+      - conan_backups:/backups
+```
+
+Steps:
+
+1. Stop the old container cleanly.
+2. Point the new compose file at the existing volumes.
+3. Set `ADMIN_PASSWORD`, `SERVER_NAME`, `PUID`, `PGID`, `TZ`.
+4. Start once and watch the log. The install on disk is reused if its manifest
+   and executable verify; otherwise the Legacy branch is downloaded again.
+5. `conand status` must reach `ready`; connect with a Legacy client.
+
+Notes:
+
+- **Redis is gone.** The `redis` service and `CONANEXILES_MASTERSERVER` belong to
+  the old architecture. Remove them. One container per server replaces
+  multi-instance.
+- **Supervisor is gone.** Do not override the entrypoint or command.
+- **`CONANEXILES_PORT` / `CONANEXILES_QUERYPORT` / `CONANEXILES_CMDSWITCHES`** are
+  no longer read. Use `GAME_PORT`, `QUERY_PORT`; command-line switches are
+  derived from validated settings.
+- `CONANEXILES_<File>_<Section>_<Key>` overrides still work exactly as before.
+- The old image ran the game as root. See section 3.
+
+### Upstream `-userdir` instances
+
+If the old server used `CONANEXILES_INSTANCENAME=exiles0`, keep the variable and
+the volume layout (`/conanexiles/ConanSandbox/<name>/Saved/...`). This mode is
+supported for compatibility but is **not** covered by the test suite; preferred
+design is one container and one volume per server, as in
+[examples/multi-instance](../examples/multi-instance).
+
+## 2. From the first version of this fork
+
+Volumes `legacy_data` and `legacy_wine` are unchanged. What changes:
+
+- `CONANEXILES_MODS` becomes `MOD_IDS` (same comma-separated semantics).
+- `CONANEXILES_PORT`/`QUERYPORT` become `GAME_PORT`/`QUERY_PORT`.
+- `CONANEXILES_SERVER_TYPE` is no longer read; a fresh install always gets a
+  minimal `ServerSettings.ini` and the game applies its own defaults.
+- VNC is gone. Use the game's own in-game admin panel.
+- The healthcheck is now real (A2S), so a container that is still downloading
+  reports `starting`.
+
+The world, INIs and modlist are untouched by the upgrade. Mods installed by the
+old controller keep working because the old `modlist.txt` is preserved when
+`MOD_IDS` is unset; set `MOD_IDS` when you want the new generation system to take
+over.
+
+## 3. Root-owned volumes → non-root
+
+The image runs the game as `conan` (PUID/PGID, default 1000/1000). The entrypoint
+runs as root for exactly three jobs: map the user, adopt ownership of the four
+mount points, and prove the target user can write. It never runs `chmod -R`, and
+it never changes permissions of files it does not own the directory for.
+
+What it does on first start:
+
+1. `usermod`/`groupmod` `conan` to `PUID:PGID`.
+2. For `/conanexiles`, `/wine`, `/backups`, `/opt/steamcmd`: scan for files whose
+   owner or group differs; only if some exist run `chown -R` **on that mount
+   point**.
+3. Record the adopted ids in `/conanexiles/.conand/ownership.txt`. Later starts
+   skip the scan entirely.
+4. `setpriv --reuid/--regid --init-groups` and drop every capability before
+   `conand` starts.
+
+Practical notes:
+
+- 20 GB of game files makes the one-time `chown -R` take a while. It is
+  idempotent and skipped afterwards.
+- On NFS/SMB volumes the chown may be refused. Set `SKIP_OWNERSHIP_FIX=true` and
+  make the export own the files as `PUID:PGID` — the entrypoint still verifies
+  write access and fails with a readable message if it is missing.
+- Do not run with `PUID=0`. The entrypoint refuses: the game must not run as
+  root.
+- If you run the container with `user:` in compose (already unprivileged), the
+  entrypoint skips all of the above and execs the runtime directly.
+
+Verify after migration:
+
+```bash
+docker compose exec conan id
+docker compose exec conan stat -c '%U:%G %n' /conanexiles/ConanSandbox/Saved
+```
+
+Both should show your `PUID:PGID`.
+
+## Rolling back
+
+Keep the old image tag and compose file until the new server has been validated.
+Rollback is "stop the new stack, start the old one against the same volumes" —
+the runtime never migrates data in place, it only writes the specific INI keys it
+manages. Worlds are forward compatible with the old image because the database is
+the game's, not ours.
