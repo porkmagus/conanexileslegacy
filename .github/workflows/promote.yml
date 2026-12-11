@@ -77,6 +77,11 @@ jobs:
           echo "TARGET=$TARGET" >> "$GITHUB_ENV"
           echo "DIGEST=$DIGEST" >> "$GITHUB_ENV"
 
+      - name: Install skopeo (byte-identical retagging)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo
+
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -129,18 +134,30 @@ jobs:
         if: env.ALREADY_PROMOTED != 'true'
         run: |
           set -euo pipefail
-          docker buildx imagetools create \
-            --tag "${IMAGE}:${TARGET}" \
-            "${IMAGE}@${DIGEST}"
+          # skopeo copies the manifest bytes; `imagetools create` would wrap a
+          # single-manifest image in a new index and change the digest.
+          skopeo copy --all \
+            "docker://${IMAGE}@${DIGEST}" \
+            "docker://${IMAGE}:${TARGET}"
+          actual="sha256:$(skopeo inspect --raw "docker://${IMAGE}:${TARGET}" | sha256sum | cut -d' ' -f1)"
+          if [ "$actual" != "$DIGEST" ]; then
+            echo "::error::promotion produced $actual instead of $DIGEST"
+            exit 1
+          fi
           echo "::notice::${IMAGE}:${TARGET} now points at ${DIGEST}"
 
       - name: Point latest at the same digest
         if: inputs.publish_latest
         run: |
           set -euo pipefail
-          docker buildx imagetools create \
-            --tag "${IMAGE}:latest" \
-            "${IMAGE}@${DIGEST}"
+          skopeo copy --all \
+            "docker://${IMAGE}@${DIGEST}" \
+            "docker://${IMAGE}:latest"
+          actual="sha256:$(skopeo inspect --raw "docker://${IMAGE}:latest" | sha256sum | cut -d' ' -f1)"
+          if [ "$actual" != "$DIGEST" ]; then
+            echo "::error::latest resolves to $actual instead of $DIGEST"
+            exit 1
+          fi
           echo "::notice::${IMAGE}:latest now points at ${DIGEST}"
 
       - name: Record the promotion

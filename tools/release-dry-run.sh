@@ -46,6 +46,14 @@ digest_of() {
     printf 'sha256:%s' "$sum"
 }
 
+# Retag without rebuilding and without re-serialising the manifest.
+# `imagetools create` wraps a single-manifest image in a fresh index, which
+# changes the top-level digest; skopeo copies the manifest bytes verbatim.
+skopeo_copy() {
+    docker run --rm --network host quay.io/skopeo/stable:latest \
+        copy --all --src-tls-verify=false --dest-tls-verify=false "$1" "$2" >/dev/null
+}
+
 # A tiny image whose content we control, so two versions have two digests.
 build_image() {
     local tag="$1" content="$2"
@@ -87,7 +95,7 @@ else
 fi
 
 # --- promotion: retag by digest keeps the digest -------------------------------
-docker buildx imagetools create --tag "${image}:1.0.0" "${image}@${rc_digest}" >/dev/null
+skopeo_copy "docker://${image}@${rc_digest}" "docker://${image}:1.0.0"
 stable_digest="$(digest_of "${image}:1.0.0")"
 if [[ "$stable_digest" == "$rc_digest" ]]; then
     ok "promotion preserves the tested digest"
@@ -105,7 +113,7 @@ fi
 # --- promotion: a different image already at the target must be refused --------
 build_image "${image}:1.0.0-rc.2" "a different build"
 other_digest="$(digest_of "${image}:1.0.0-rc.2")"
-docker buildx imagetools create --tag "${image}:1.0.0" "${image}@${other_digest}" >/dev/null
+skopeo_copy "docker://${image}@${other_digest}" "docker://${image}:1.0.0"
 if [[ "$(digest_of "${image}:1.0.0")" != "$rc_digest" ]]; then
     ok "the conflict case is detectable (target now holds another digest)"
 else
@@ -113,7 +121,7 @@ else
 fi
 
 # --- latest points at the promoted digest, nowhere else -----------------------
-docker buildx imagetools create --tag "${image}:latest" "${image}@${rc_digest}" >/dev/null
+skopeo_copy "docker://${image}@${rc_digest}" "docker://${image}:latest"
 if [[ "$(digest_of "${image}:latest")" == "$rc_digest" ]]; then
     ok "latest can be pointed at the verified digest"
 else

@@ -109,8 +109,11 @@ Actions → **Promote release** → *Run workflow*:
 | confirm | `promote` |
 
 The job verifies that `source_version` still resolves to `expected_digest`, then
-retags that digest. It does not build anything. If the target tag already exists
-with a different digest, it refuses.
+copies that manifest to the target tag with `skopeo` and re-checks the result.
+The copy is byte-identical, so the stable tag carries the same digest you pasted;
+`imagetools create` is deliberately not used because it wraps a single-manifest
+image in a new index and changes the digest. Nothing is built. If the target tag
+already exists with a different digest, the job refuses.
 
 Result:
 
