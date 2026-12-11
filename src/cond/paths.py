@@ -135,6 +135,26 @@ class Paths:
         """Marks that a first install completed, so restarts skip staging work."""
         return self.state_dir / "install-state.json"
 
+    @property
+    def collection_cache(self) -> Path:
+        """Last validated Workshop collection resolution (preview/diagnostics only)."""
+        return self.state_dir / "collection-cache.json"
+
+    @property
+    def mods_state(self) -> Path:
+        """Outcome of the last managed-mod operation, for read-only diagnostics."""
+        return self.state_dir / "mods-state.json"
+
+    @property
+    def maintenance_state(self) -> Path:
+        """Last handled restart slot, so a reboot cannot replay an overdue restart."""
+        return self.state_dir / "maintenance.json"
+
+    @property
+    def maintenance_request(self) -> Path:
+        """Operator request file consumed by the running daemon (service-user owned)."""
+        return self.state_dir / "maintenance-request.json"
+
     def ensure(self) -> None:
         for path in (
             self.root,

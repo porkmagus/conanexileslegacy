@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import hashlib
 import json
 import os
 import signal
@@ -41,19 +42,22 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from . import __version__
 from .a2s import ServerInfo
 from .a2s import query as default_a2s_query
 from .backup import BackupManager
 from .config import ConfigResult, Configurator
-from .envcfg import Settings
+from .envcfg import ModSelection, Settings
 from .errors import (
     A2SError,
     BackupError,
+    ConanError,
     ConfigError,
     ModsError,
     ProcessError,
@@ -61,15 +65,34 @@ from .errors import (
     SteamError,
     UpdateError,
     VerificationError,
+    WorkshopError,
 )
+from .events import Event, NotificationService, NotifyConfig
 from .fsutil import file_lock, free_gb
 from .log import Logger
-from .mods import Generation, ModManager
+from .maintenance import (
+    PLAN_COUNTING,
+    PLAN_DEFERRED,
+    PLAN_EXECUTING,
+    POLICY_IMMEDIATE,
+    REASON_GAME_UPDATE,
+    REASON_MANUAL,
+    REASON_MODS,
+    REASON_SCHEDULED,
+    MaintenancePlan,
+    countdown_message,
+    defer_decision,
+    describe_reasons,
+    next_threshold,
+)
+from .mods import Generation, ModManager, ModPlan, read_mods_state, record_mods_failure
 from .paths import Paths
 from .rcon import broadcast as rcon_broadcast
+from .schedule import RestartSchedule, ScheduleState, local_iso, slot_key
 from .steam import SteamClient
+from .workshop import CollectionCache, ResolutionPolicy, ResolvedCollection, WorkshopClient
 
-STATE_VERSION = 1
+STATE_VERSION = 2
 TICK_SECONDS = 2.0
 HEALTH_INTERVAL = 15.0
 STATE_WRITE_INTERVAL = 5.0
@@ -78,6 +101,9 @@ CRASH_WINDOW = 1800.0
 MAX_CRASHES = 5
 BACKOFF_BASE = 15.0
 BACKOFF_MAX = 300.0
+SLOT_GRACE_SECONDS = 120.0
+DEFER_RETRY_SECONDS = 600.0
+DEFER_POLL_SECONDS = 5.0
 
 
 class State(StrEnum):
@@ -115,6 +141,12 @@ class RuntimeState:
     generation: str | None = None
     next_update_check: float | None = None
     next_backup: float | None = None
+    next_mod_check: float | None = None
+    next_restart: float | None = None
+    next_restart_local: str | None = None
+    maintenance: dict[str, Any] | None = None
+    mods_state: dict[str, Any] | None = None
+    notify: dict[str, Any] | None = None
     crashes: int = 0
     version_string: str = __version__
 
@@ -190,6 +222,10 @@ class Daemon:
         steam: SteamClient | None = None,
         querier: Callable[..., ServerInfo] = default_a2s_query,
         run_forever: bool = True,
+        workshop: WorkshopClient | None = None,
+        notification: NotificationService | None = None,
+        restart_schedule: RestartSchedule | None = None,
+        schedule_state: ScheduleState | None = None,
     ) -> None:
         self.settings = settings
         self.paths = paths
@@ -200,6 +236,24 @@ class Daemon:
         self.backups = BackupManager(settings, paths, log)
         self.querier = querier
         self.run_forever = run_forever
+        self.workshop = workshop or WorkshopClient(
+            timeout=float(min(30, max(5, settings.steam_timeout // 10))),
+            retries=min(2, settings.steam_retries),
+        )
+        self.notification = notification
+        if self.notification is None and settings.discord_webhook_url:
+            self.notification = NotificationService(
+                NotifyConfig.from_settings(settings), log=log
+            )
+        self.timezone = ZoneInfo(settings.tz)
+        self.schedule = restart_schedule or RestartSchedule(
+            times=settings.restart_schedule,
+            days=settings.restart_days,
+            timezone=self.timezone,
+        )
+        self.schedule_state = schedule_state or ScheduleState(paths.maintenance_state)
+        self.schedule_state.load()
+        self.next_slot: datetime | None = None
 
         self.state = RuntimeState()
         self.child: Child | None = None
@@ -213,12 +267,19 @@ class Daemon:
         self.next_health = 0.0
         self.next_update_check = 0.0
         self.next_backup = 0.0
+        self.next_mod_check = 0.0
         self.next_state_write = 0.0
         self.update_requested = False
         self.tick_seconds = TICK_SECONDS
         self.health_interval = float(settings.health_interval)
         self.started_at = 0.0
         self.crash_loop_locked = False
+        self.plan: MaintenancePlan | None = None
+        self.last_plan_state: str | None = None
+        self.last_defer_check = 0.0
+        self.last_request_id: str | None = None
+        self.last_mod_plan: ModPlan | None = None
+        self.last_collection: ResolvedCollection | None = None
         self._state_lock = threading.RLock()
 
     # ------------------------------------------------------------------
@@ -254,6 +315,8 @@ class Daemon:
         self.state.updated_at = self.timing.wall()
         self.state.pid = os.getpid()
         self.state.child_pid = self.child.pid() if self.child else None
+        if self.notification is not None:
+            self.state.notify = self.notification.status()
         target = self.paths.state_file
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -286,6 +349,8 @@ class Daemon:
                     tz=self.settings.tz,
                 )
                 self._log_environment()
+                self._start_notifications()
+                self._init_schedule()
                 return self._run_locked()
         except TimeoutError:
             self.log.error(
@@ -296,6 +361,7 @@ class Daemon:
             return 1
         finally:
             self._cleanup()
+            self._stop_notifications()
 
     def _run_locked(self) -> int:
         try:
@@ -338,6 +404,596 @@ class Daemon:
             backups=self.settings.backup_enabled,
             mods="managed" if self.settings.mods.managed else "preserved",
             rcon=self.settings.rcon_enabled,
+            collection=self.settings.mods.collection_id,
+            schedule=len(self.settings.restart_schedule),
+            player_policy=self.settings.maintenance_player_policy,
+            notify=self.notification is not None,
+        )
+
+    # ------------------------------------------------------------------
+    # notifications and schedule scaffolding
+    # ------------------------------------------------------------------
+    def _start_notifications(self) -> None:
+        if self.notification is None:
+            return
+        self.notification.start()
+        self._publish(notify=self.notification.status())
+
+    def _stop_notifications(self) -> None:
+        if self.notification is None:
+            return
+        self.notification.close(timeout=5.0)
+
+    def _notify(
+        self,
+        kind: str,
+        category: str,
+        title: str,
+        message: str,
+        *,
+        severity: str = "info",
+        fields: tuple[tuple[str, str], ...] = (),
+        dedupe_key: str | None = None,
+    ) -> bool:
+        if self.notification is None:
+            return False
+        event = Event(
+            kind=kind,
+            category=category,
+            title=title,
+            message=message,
+            severity=severity,
+            fields=fields,
+            dedupe_key=dedupe_key,
+            at=self.timing.wall(),
+        )
+        return self.notification.emit(event)
+
+    def _common_fields(self, **extra: str) -> tuple[tuple[str, str], ...]:
+        fields: list[tuple[str, str]] = [("Server", self.settings.server_name)]
+        fields.extend((name, value) for name, value in extra.items() if value)
+        return tuple(fields)
+
+    def _init_schedule(self) -> None:
+        """Record slots missed while the daemon was down and arm the next one.
+
+        A container restart must never replay an overdue restart: any slot that
+        passed while this process was not supervising is marked skipped, once.
+        """
+        if not self.schedule.active:
+            self.next_slot = None
+            return
+        now_wall = self.timing.wall()
+        now_dt = datetime.fromtimestamp(now_wall, self.timezone)
+        earliest = now_dt - timedelta(days=8)
+        last_dt: datetime | None = None
+        if self.schedule_state.last_handled_at:
+            last_dt = datetime.fromtimestamp(self.schedule_state.last_handled_at, self.timezone)
+        # With no persisted state this is a first start, not evidence that eight
+        # days of restarts were missed. Only a known last-handled time can prove
+        # that a slot passed while the runtime was down.
+        missed = (
+            [
+                slot
+                for slot in self.schedule.slots_between(max(earliest, last_dt), now_dt)
+                if slot_key(slot) != self.schedule_state.last_slot
+            ]
+            if last_dt is not None
+            else []
+        )
+        if missed:
+            latest = missed[-1]
+            self.schedule_state.record(
+                latest, result="missed-while-stopped", now=now_wall
+            )
+            self.log.warn(
+                "restart slot missed while the runtime was not running; not catching up",
+                slot=slot_key(latest),
+                missed=len(missed),
+            )
+            self._notify(
+                "maintenance-skipped",
+                "maintenance",
+                "Scheduled restart missed",
+                f"{len(missed)} scheduled restart slot(s) passed while the runtime was down. "
+                "They are skipped rather than replayed; the next slot is unchanged.",
+                severity="warning",
+                fields=self._common_fields(Slot=slot_key(latest)),
+                dedupe_key=f"missed:{slot_key(latest)}",
+            )
+        self.next_slot = self.schedule.next_slot(now_dt)
+        self._publish_next_restart()
+        if self.next_slot is not None:
+            self.log.info(
+                "restart schedule armed",
+                next_slot=slot_key(self.next_slot),
+                policy=self.settings.maintenance_player_policy,
+            )
+
+    def _publish_next_restart(self) -> None:
+        epoch = self.next_slot.timestamp() if self.next_slot is not None else None
+        self._publish(
+            next_restart=epoch,
+            next_restart_local=local_iso(epoch, self.timezone) if epoch is not None else None,
+        )
+
+    def _advance_slot(self, now_wall: float) -> None:
+        now_dt = datetime.fromtimestamp(now_wall, self.timezone)
+        self.next_slot = self.schedule.next_slot(now_dt)
+        self._publish_next_restart()
+
+    # ------------------------------------------------------------------
+    # maintenance
+    # ------------------------------------------------------------------
+    def _maintenance_tick(self) -> None:
+        now_wall = self.timing.wall()
+        self._consume_request(now_wall)
+
+        warn_window = max(self.settings.maintenance_warn_minutes, default=0) * 60
+        if (
+            (self.plan is None or not self.plan.active)
+            and self.next_slot is not None
+            and now_wall + 0.5 >= self.next_slot.timestamp() - warn_window
+        ):
+            slot = self.next_slot
+            overdue = now_wall - slot.timestamp()
+            if overdue > SLOT_GRACE_SECONDS:
+                self.schedule_state.record(slot, result="missed-while-running", now=now_wall)
+                self.log.warn(
+                    "restart slot passed while the runtime was busy or suspended; skipping it",
+                    slot=slot_key(slot),
+                    overdue_seconds=int(overdue),
+                )
+                self._advance_slot(now_wall)
+            else:
+                self._create_scheduled_plan(slot, now_wall)
+
+        if self.plan is not None and self.plan.active:
+            self._advance_plan(now_wall)
+
+        self._publish(
+            maintenance=self.plan.as_dict(now_wall) if self.plan is not None else None,
+            mods_state=read_mods_state(self.paths),
+        )
+        plan_state = self.plan.state if self.plan is not None else None
+        if plan_state != self.last_plan_state:
+            # A plan transition is a state event, not a periodic sample: persist
+            # it immediately so `conand status` never shows a stale plan.
+            self.last_plan_state = plan_state
+            self._write_state(force=True)
+
+    def _create_scheduled_plan(self, slot: datetime, now_wall: float) -> MaintenancePlan:
+        plan = MaintenancePlan.create(
+            [REASON_SCHEDULED],
+            due_at=slot.timestamp(),
+            now=now_wall,
+            policy=self.settings.maintenance_player_policy,
+            scheduled_slot=slot_key(slot),
+        )
+        self.plan = plan
+        # Status should show the *next* slot while this plan is being handled.
+        self.next_slot = self.schedule.next_slot(slot)
+        self._publish_next_restart()
+        self.log.info(
+            "maintenance planned",
+            reasons=plan.reason_text,
+            due=slot_key(slot),
+            policy=plan.policy,
+        )
+        self._notify(
+            "maintenance-planned",
+            "maintenance",
+            "Scheduled restart planned",
+            f"{plan.reason_text} at {slot_key(slot)}.",
+            fields=self._common_fields(Local_time=slot_key(slot), Policy=plan.policy),
+            dedupe_key=f"planned:{plan.plan_id}",
+        )
+        return plan
+
+    def _request_maintenance(
+        self,
+        reasons: list[str],
+        *,
+        due_at: float | None = None,
+        policy: str | None = None,
+        note: str = "",
+    ) -> MaintenancePlan:
+        """Ask the single owner for one maintenance plan; coalesce with any pending one."""
+        now_wall = self.timing.wall()
+        if self.plan is not None and self.plan.active:
+            added = self.plan.add_reasons(reasons)
+            if note and not self.plan.note:
+                self.plan.note = note
+            if added:
+                self.log.info(
+                    "maintenance reasons merged",
+                    plan=self.plan.plan_id,
+                    reasons=describe_reasons(added),
+                )
+                self._notify(
+                    "maintenance-planned",
+                    "maintenance",
+                    "Maintenance updated",
+                    f"{describe_reasons(self.plan.reasons)} will share one restart.",
+                    fields=self._common_fields(Plan=self.plan.plan_id),
+                    dedupe_key=f"merged:{self.plan.plan_id}:{','.join(self.plan.reasons)}",
+                )
+            self._publish(maintenance=self.plan.as_dict(now_wall))
+            return self.plan
+        plan = MaintenancePlan.create(
+            reasons,
+            due_at=now_wall if due_at is None else due_at,
+            now=now_wall,
+            policy=policy or self.settings.maintenance_player_policy,
+        )
+        plan.note = note
+        self.plan = plan
+        self.log.info(
+            "maintenance planned",
+            reasons=plan.reason_text,
+            due=local_iso(plan.due_at, self.timezone),
+            policy=plan.policy,
+        )
+        self._notify(
+            "maintenance-planned",
+            "maintenance",
+            "Maintenance planned",
+            f"{plan.reason_text}. The server will stop once and come back.",
+            fields=self._common_fields(
+                Due=local_iso(plan.due_at, self.timezone) or "now",
+                Policy=plan.policy,
+                Note=note,
+            ),
+            dedupe_key=f"planned:{plan.plan_id}",
+        )
+        self._publish(maintenance=plan.as_dict(now_wall))
+        return plan
+
+    def _advance_plan(self, now_wall: float) -> None:
+        plan = self.plan
+        if plan is None:
+            return
+        if self.stop_requested:
+            plan.mark_cancelled("container shutdown requested")
+            self.log.info("maintenance cancelled by container shutdown", plan=plan.plan_id)
+            self._finish_plan(plan, now_wall, "cancelled by container shutdown")
+            return
+        if plan.state in (PLAN_COUNTING, "planned"):
+            remaining = plan.due_at - now_wall
+            if remaining > 0:
+                plan.state = PLAN_COUNTING
+                self._countdown(plan, remaining)
+                return
+            self._due(plan, now_wall)
+            return
+        if plan.state == PLAN_DEFERRED:
+            if now_wall - self.last_defer_check < DEFER_POLL_SECONDS:
+                return
+            self.last_defer_check = now_wall
+            players = self._fresh_players()
+            plan.player_count = players
+            decision = defer_decision(
+                policy=plan.policy,
+                players=players,
+                now=now_wall,
+                deadline=plan.deadline,
+                force_after_defer=self.settings.maintenance_force_after_defer,
+                attempts=plan.attempts,
+            )
+            if decision in ("execute", "force"):
+                why = (
+                    "the server is empty"
+                    if decision == "execute"
+                    else "the deferral deadline was reached and forcing is enabled"
+                )
+                self._execute_plan(now_wall, why)
+            elif decision == "requeue":
+                plan.attempts += 1
+                plan.due_at = now_wall + DEFER_RETRY_SECONDS
+                plan.deadline = plan.due_at + self.settings.maintenance_max_defer_seconds
+                plan.state = PLAN_COUNTING
+                plan.result = "requeued"
+                self.log.warn(
+                    "deferral deadline reached with players online; requeueing once",
+                    retry_seconds=int(DEFER_RETRY_SECONDS),
+                    attempt=plan.attempts,
+                )
+                self._notify(
+                    "maintenance-deferred",
+                    "maintenance",
+                    "Maintenance requeued",
+                    f"The server was not empty at the deferral deadline. Retrying in "
+                    f"{int(DEFER_RETRY_SECONDS // 60)} minutes; forcing is "
+                    f"{'enabled' if self.settings.maintenance_force_after_defer else 'disabled'}.",
+                    severity="warning",
+                    fields=self._common_fields(Players=str(players) if players is not None else "unknown"),
+                    dedupe_key=f"requeue:{plan.plan_id}",
+                )
+            elif decision == "skip":
+                plan.mark_skipped(
+                    "still not empty at the deferral deadline; skipped until the next slot"
+                )
+                self.log.warn(
+                    "maintenance skipped: the server never became empty",
+                    players=players if players is not None else "unknown",
+                )
+                self._notify(
+                    "maintenance-skipped",
+                    "maintenance",
+                    "Maintenance skipped",
+                    "The server never became empty before the deferral deadline. "
+                    "Nothing was restarted; the next scheduled slot is unchanged.",
+                    severity="warning",
+                    fields=self._common_fields(Players=str(players) if players is not None else "unknown"),
+                    dedupe_key=f"skip:{plan.plan_id}",
+                )
+                self._finish_plan(plan, now_wall, "skipped: server not empty")
+
+    def _due(self, plan: MaintenancePlan, now_wall: float) -> None:
+        players: int | None = None
+        if plan.policy != POLICY_IMMEDIATE:
+            players = self._fresh_players()
+            plan.player_count = players
+        decision = defer_decision(
+            policy=plan.policy,
+            players=players,
+            now=now_wall,
+            deadline=now_wall + self.settings.maintenance_max_defer_seconds,
+            force_after_defer=self.settings.maintenance_force_after_defer,
+            attempts=plan.attempts,
+        )
+        if decision in ("execute", "force"):
+            self._execute_plan(now_wall, "due")
+            return
+        if decision == "wait":
+            plan.state = PLAN_DEFERRED
+            plan.deadline = now_wall + self.settings.maintenance_max_defer_seconds
+            self.last_defer_check = now_wall
+            self.log.warn(
+                "maintenance deferred: the server is not empty",
+                players=players if players is not None else "unknown",
+                policy=plan.policy,
+                deadline=local_iso(plan.deadline, self.timezone),
+            )
+            self._notify(
+                "maintenance-deferred",
+                "maintenance",
+                "Maintenance deferred",
+                f"{plan.reason_text} is waiting for an empty server. "
+                + (
+                    "The deferral deadline is "
+                    + str(local_iso(plan.deadline, self.timezone))
+                    + "."
+                    if plan.deadline
+                    else ""
+                ),
+                fields=self._common_fields(
+                    Players=str(players) if players is not None else "unknown",
+                    Policy=plan.policy,
+                ),
+                dedupe_key=f"deferred:{plan.plan_id}",
+            )
+            return
+        # A zero-length deadline lands here immediately.
+        plan.mark_skipped("deferral deadline reached without an empty server")
+        self._finish_plan(plan, now_wall, "skipped: deferral expired")
+
+    def _countdown(self, plan: MaintenancePlan, remaining: float) -> None:
+        if not plan.scheduled_slot or not self.settings.rcon_enabled:
+            return
+        thresholds = self.settings.maintenance_warn_minutes
+        if not thresholds:
+            return
+        threshold = next_threshold(remaining, thresholds, plan.thresholds_sent)
+        if threshold is None:
+            return
+        message = countdown_message(threshold, plan.reasons)
+        try:
+            rcon_broadcast(
+                "127.0.0.1",
+                self.settings.rcon_port,
+                self.settings.rcon_password,
+                message,
+                timeout=3.0,
+            )
+            self.log.info("countdown announced over RCON", minutes=threshold, plan=plan.plan_id)
+        except RconError as error:
+            self.log.warn("could not announce the countdown over RCON", reason=error.message)
+        # Announce once per threshold even if RCON failed: retrying every tick
+        # would turn a broken plugin into a message flood.
+        for value in thresholds:
+            if value >= threshold and value not in plan.thresholds_sent:
+                plan.thresholds_sent.append(value)
+        self._notify(
+            "countdown",
+            "countdown",
+            f"Restart in {threshold} minute{'s' if threshold != 1 else ''}",
+            message,
+            fields=self._common_fields(Plan=plan.plan_id),
+            dedupe_key=f"countdown:{plan.plan_id}:{threshold}",
+        )
+
+    def _fresh_players(self) -> int | None:
+        """Live player count. Unknown stays unknown; it is never treated as zero."""
+        try:
+            info = self.querier(
+                "127.0.0.1",
+                self.config_result.query_port,
+                timeout=3.0,
+                attempts=1,
+            )
+        except A2SError as error:
+            self.log.warn(
+                "cannot determine the player count; treating it as unknown",
+                reason=error.message,
+            )
+            return None
+        self._publish(players=info.players, max_players=info.max_players)
+        return info.players
+
+    def _execute_plan(self, now_wall: float, why: str) -> None:
+        plan = self.plan
+        if plan is None:  # pragma: no cover - only called with a plan
+            return
+        plan.mark_executing(now_wall)
+        self._publish(maintenance=plan.as_dict(now_wall))
+        reasons = list(plan.reasons)
+        label = describe_reasons(reasons)
+        self.log.info("maintenance starting", reasons=label, why=why)
+        self._enter(State.STOPPING, f"maintenance: {label}")
+        try:
+            clean = self._stop_game(f"maintenance: {label}")
+            # A game-update plan takes its own pre-update backup inside
+            # _update_now; taking a second one here would double the I/O for the
+            # same shutdown. A pure restart/update-check plan backs up here.
+            if (
+                self.settings.backup_enabled
+                and self.backups.has_world()
+                and REASON_GAME_UPDATE not in reasons
+            ):
+                reason = "pre-restart" if REASON_SCHEDULED in reasons else "pre-update"
+                try:
+                    info = self.backups.create(reason=reason)
+                except BackupError as error:
+                    self.log.warn("pre-maintenance backup failed", reason=error.message)
+                    self._notify(
+                        "backup-failed",
+                        "backup",
+                        "Backup failed",
+                        error.message,
+                        severity="error",
+                        fields=self._common_fields(Operation=label),
+                        dedupe_key=f"backup-failed:{plan.plan_id}",
+                    )
+                else:
+                    if info is not None:
+                        self._notify(
+                            "backup-created",
+                            "backup",
+                            "Backup created",
+                            f"{reason} backup written before maintenance.",
+                            fields=self._common_fields(
+                                Archive=info.path.name,
+                                Size=f"{info.size} bytes",
+                            ),
+                            dedupe_key=f"backup:{info.sha256[:12]}",
+                        )
+            if REASON_GAME_UPDATE in reasons:
+                if self._check_for_update():
+                    self._notify(
+                        "game-update-applied",
+                        "update",
+                        "Game update applied",
+                        "The Legacy server depot was updated and verified.",
+                        fields=self._common_fields(Plan=plan.plan_id),
+                        dedupe_key=f"updated:{plan.plan_id}",
+                    )
+                elif not self._legacy_ready():
+                    raise UpdateError(
+                        "the update failed and the install is no longer verified",
+                        hint="check the container log; do not delete the volume",
+                    )
+            reasons_now = list(plan.reasons)
+            wants_mods = (
+                REASON_MODS in reasons_now
+                or bool(self.settings.mods_check_interval)
+                or (self.settings.mods_update_check and self.settings.mods.managed)
+            )
+            if wants_mods:
+                self._prepare_mods()
+            if self.stop_requested:
+                plan.mark_cancelled("container shutdown requested during maintenance")
+                return
+            self._launch()
+            plan.mark_done(f"{label} completed" + ("" if clean else "; world save was not confirmed"))
+            self.log.info("maintenance completed", reasons=label)
+            self._notify(
+                "maintenance-completed",
+                "maintenance",
+                "Maintenance completed",
+                f"{label} finished; the server is starting.",
+                fields=self._common_fields(Plan=plan.plan_id),
+                dedupe_key=f"done:{plan.plan_id}",
+            )
+        except ConanError as error:
+            plan.mark_failed(error.message)
+            self.log.error("maintenance failed", reason=error.message)
+            self._notify(
+                "maintenance-failed",
+                "maintenance",
+                "Maintenance failed",
+                error.message,
+                severity="error",
+                fields=self._common_fields(Plan=plan.plan_id),
+                dedupe_key=f"failed:{plan.plan_id}",
+            )
+            self._enter(State.DEGRADED, f"maintenance failed: {error.message}")
+            if not self.stop_requested and self.child is None and self._can_launch_existing():
+                try:
+                    self._launch()
+                except ProcessError as launch_error:
+                    self.log.error("could not relaunch after maintenance", reason=launch_error.message)
+        finally:
+            self._finish_plan(plan, self.timing.wall(), plan.result or plan.state)
+
+    def _finish_plan(self, plan: MaintenancePlan, now_wall: float, result: str) -> None:
+        if plan.scheduled_slot:
+            try:
+                slot = datetime.fromisoformat(plan.scheduled_slot)
+            except ValueError:  # pragma: no cover - slot keys are generated internally
+                slot = None
+            if slot is not None:
+                self.schedule_state.record(
+                    slot, result=result, plan_id=plan.plan_id, now=now_wall
+                )
+        self._publish(
+            maintenance=plan.as_dict(now_wall),
+            mods_state=read_mods_state(self.paths),
+        )
+
+    def _consume_request(self, now_wall: float) -> None:
+        path = self.paths.maintenance_request
+        if not path.is_file():
+            return
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.log.warn("ignoring an unreadable maintenance request")
+            with contextlib.suppress(FileNotFoundError):
+                path.unlink()
+            return
+        with contextlib.suppress(FileNotFoundError):
+            path.unlink()
+        request_id = str(data.get("request_id") or "")
+        if not request_id or request_id == self.last_request_id:
+            return
+        self.last_request_id = request_id
+        action = str(data.get("action") or "restart")
+        if action == "cancel":
+            if self.plan is not None and self.plan.active and self.plan.state != PLAN_EXECUTING:
+                self.plan.mark_cancelled("cancelled by operator request")
+                self.log.info("maintenance cancelled by operator request", plan=self.plan.plan_id)
+                self._notify(
+                    "maintenance-skipped",
+                    "maintenance",
+                    "Maintenance cancelled",
+                    "An operator cancelled the pending maintenance plan.",
+                    fields=self._common_fields(Plan=self.plan.plan_id),
+                    dedupe_key=f"cancel:{self.plan.plan_id}",
+                )
+                self._finish_plan(self.plan, now_wall, "cancelled-by-operator")
+            else:
+                self.log.info("cancel request ignored: no maintenance is counting down")
+            return
+        if action != "restart":
+            self.log.warn("ignoring a maintenance request with an unknown action", action=action)
+            return
+        reason = str(data.get("reason") or "").strip()[:200]
+        self._request_maintenance(
+            [REASON_MANUAL],
+            due_at=now_wall,
+            policy=POLICY_IMMEDIATE,
+            note=reason or "operator request",
         )
 
     # ------------------------------------------------------------------
@@ -517,6 +1173,15 @@ class Daemon:
                     hint="the install may be incomplete; the runtime will not launch it until it verifies",
                 )
                 self._enter(State.DEGRADED, "update failed; install unverified")
+            self._notify(
+                "game-update-failed",
+                "update",
+                "Game update failed",
+                error.message,
+                severity="error",
+                fields=self._common_fields(Expected=expected, Installed=str(prior or "unknown")),
+                dedupe_key=f"update-failed:{expected}",
+            )
             return False
 
     def _can_launch_existing(self) -> bool:
@@ -555,26 +1220,163 @@ class Daemon:
         if require_ready and not self._legacy_ready():
             self.log.debug("mods: skipping until the install verifies")
             return None
+        if selection.source == "collection":
+            return self._prepare_collection(selection)
         self._enter(State.PREPARING_MODS, f"{len(selection.ids)} workshop item(s)")
         try:
-            generation = self.mod_manager.sync(selection)
+            result = self.mod_manager.sync_with_plan(selection)
         except (ModsError, SteamError) as error:
-            if self.paths.modlist.is_file():
-                # A verified modlist already exists: keep it and run rather than
-                # taking the server down because Steam had a bad minute.
-                self.log.error(
-                    "mod preparation failed; keeping the previous modlist",
-                    reason=error.message,
-                )
-                self._enter(State.DEGRADED, "mod preparation failed; previous mods still active")
+            if self._mods_failure_keeps_previous(error):
                 return None
-            self.log.error("mod preparation failed and no previous modlist exists", reason=error.message)
-            self._enter(State.DEGRADED, "mod preparation failed")
-            raise
-        if generation is not None:
-            self.generation = generation
-            self._publish(generation=generation.generation_id)
-        return generation
+            raise ModsError(error.message, hint=error.hint) from error
+        self._mods_applied(result)
+        return result.generation
+
+    def resolve_collection_selection(self) -> tuple[ModSelection, ResolvedCollection]:
+        """Resolve ``MOD_COLLECTION_ID`` into an ordered managed selection.
+
+        Used by the daemon and by the read-only CLI commands. Registry policy is
+        applied here, so a caller can never accidentally activate a partial set.
+        """
+        selection = self.settings.mods
+        collection_id = selection.collection_id
+        if collection_id is None:
+            raise WorkshopError("MOD_COLLECTION_ID is not set")
+        resolved = self.workshop.resolve_collection(collection_id)
+        for warning in resolved.warnings:
+            self.log.warn(warning)
+        try:
+            CollectionCache(self.paths.collection_cache).store(resolved)
+        except OSError as error:  # pragma: no cover - cache is best effort
+            self.log.warn("cannot cache the Workshop resolution", reason=str(error))
+        policy = ResolutionPolicy(
+            allow_empty=self.settings.mod_allow_empty,
+            skip_unavailable=self.settings.mod_skip_unavailable,
+        )
+        ids = policy.apply(resolved)
+        for warning in policy.warnings:
+            self.log.warn(warning)
+        return (
+            ModSelection(
+                managed=True,
+                ids=ids,
+                source="collection",
+                collection_id=collection_id,
+            ),
+            resolved,
+        )
+
+    def _prepare_collection(self, selection: ModSelection) -> Generation | None:
+        collection_id = selection.collection_id
+        if collection_id is None:  # pragma: no cover - envcfg guarantees this
+            return None
+        self._enter(State.PREPARING_MODS, f"workshop collection {collection_id}")
+        try:
+            chosen, resolved = self.resolve_collection_selection()
+        except WorkshopError as error:
+            record_mods_failure(
+                self.paths,
+                error.message,
+                source="collection",
+                collection_id=collection_id,
+            )
+            self._notify(
+                "mod-update-failed",
+                "mods",
+                "Workshop collection unavailable",
+                error.message,
+                severity="error",
+                fields=self._common_fields(Collection=str(collection_id)),
+                dedupe_key=f"collection-resolve:{collection_id}",
+            )
+            if self._mods_failure_keeps_previous(error):
+                return None
+            raise ModsError(
+                f"cannot resolve Workshop collection {collection_id}: {error.message}",
+                hint=error.hint,
+            ) from error
+        self.last_collection = resolved
+        try:
+            result = self.mod_manager.sync_with_plan(chosen)
+        except (ModsError, SteamError) as error:
+            if self._mods_failure_keeps_previous(error):
+                return None
+            raise ModsError(error.message, hint=error.hint) from error
+        self._mods_applied(result)
+        return result.generation
+
+    def _mods_failure_keeps_previous(self, error: ConanError) -> bool:
+        """Report a mod failure. Returns True when the previous set can keep running."""
+        self._publish(mods_state=read_mods_state(self.paths))
+        self._notify(
+            "mod-update-failed",
+            "mods",
+            "Mod update failed",
+            error.message,
+            severity="error",
+            fields=self._common_fields(),
+            dedupe_key=f"mod-failure:{error.message[:80]}",
+        )
+        if self.paths.modlist.is_file():
+            self.log.error(
+                "mod preparation failed; keeping the previous modlist",
+                reason=error.message,
+            )
+            self._enter(State.DEGRADED, "mod preparation failed; previous mods still active")
+            return True
+        self.log.error(
+            "mod preparation failed and no previous modlist exists",
+            reason=error.message,
+        )
+        self._enter(State.DEGRADED, "mod preparation failed")
+        return False
+
+    def _mods_applied(self, result: Any) -> None:
+        if result.generation is None:
+            return
+        self.generation = result.generation
+        plan: ModPlan | None = result.plan
+        self.last_mod_plan = plan
+        self._publish(
+            generation=result.generation.generation_id,
+            mods_state=read_mods_state(self.paths),
+        )
+        if plan is not None and plan.has_changes:
+            self.log.info(
+                "mod change plan",
+                added=len(plan.added),
+                removed=len(plan.removed),
+                reordered=len(plan.reordered),
+                changed=len(plan.changed),
+                unchanged=len(plan.unchanged),
+            )
+            self._notify(
+                "mod-update-detected",
+                "mods",
+                "Workshop mods changed",
+                f"+{len(plan.added)} added, -{len(plan.removed)} removed, "
+                f"{len(plan.changed)} changed, {len(plan.reordered)} reordered; "
+                f"{len(plan.unchanged)} unchanged.",
+                fields=self._common_fields(Generation=result.generation.generation_id),
+                dedupe_key=f"mod-plan:{plan.fingerprint_after}",
+            )
+        if result.skipped:
+            self.log.warn(
+                "mods: unusable items were skipped by policy",
+                items=", ".join(map(str, result.skipped)),
+            )
+        self._notify(
+            "mod-generation-activated",
+            "mods",
+            "Mod generation activated",
+            f"{len(result.generation.files)} pak file(s) are active in generation "
+            f"{result.generation.generation_id}.",
+            fields=self._common_fields(
+                Source=result.selection.source if result.selection else "manual",
+                Paks=str(len(result.generation.files)),
+            ),
+            dedupe_key=f"generation:{result.generation.generation_id}",
+        )
 
     # ------------------------------------------------------------------
     # game process
@@ -795,10 +1597,15 @@ class Daemon:
                 self.next_update_check = now + self.settings.update_interval
                 self._timer_update()
 
+            if self.settings.mods_check_interval and self.settings.mods.managed and now >= self.next_mod_check:
+                self.next_mod_check = now + self.settings.mods_check_interval
+                self._timer_mod_check()
+
             if self.settings.backup_enabled and now >= self.next_backup:
                 self.next_backup = now + self.settings.backup_interval
                 self._timer_backup()
 
+            self._maintenance_tick()
             self._write_state()
             self.timing.sleep(self.tick_seconds)
 
@@ -837,6 +1644,16 @@ class Daemon:
             )
             self.crash_loop_locked = True
             self._enter(State.DEGRADED, "crash loop; automation stopped")
+            self._notify(
+                "crash-loop",
+                "crash",
+                "Crash loop detected",
+                f"{len(self.crashes)} crashes within {int(CRASH_WINDOW / 60)} minutes; "
+                "automatic restarts stopped so the container stays inspectable.",
+                severity="error",
+                fields=self._common_fields(),
+                dedupe_key=f"crash-loop:{int(self.started_at)}",
+            )
             return False
 
         delay = min(BACKOFF_MAX, BACKOFF_BASE * (2 ** (len(self.crashes) - 1)))
@@ -891,22 +1708,50 @@ class Daemon:
                 name=info.name,
             )
             self._enter(State.READY, "query port answered")
+            self._notify(
+                "server-ready",
+                "ready",
+                "Server ready",
+                f"{info.name} answered its query port with {info.players}/{info.max_players} players.",
+                fields=self._common_fields(Map=info.map_name, Port=str(self.config_result.game_port)),
+                dedupe_key=f"ready:{int(self.started_at)}",
+            )
 
     def _timer_update(self) -> None:
         try:
-            if self._check_for_update():
-                if self.stop_requested:
-                    return
-                self._prepare_mods()
-                if not self.stop_requested:
-                    self._launch()
+            installed = self.steam.installed_build()
+            available = self._resolve_available_build(required=False)
+            if available is not None and installed is not None and int(available) > int(installed):
+                self.log.info("update available", installed=installed, available=available)
+                self._notify(
+                    "game-update-detected",
+                    "update",
+                    "Game update available",
+                    f"Legacy build {available} is available (installed {installed}).",
+                    fields=self._common_fields(Installed=installed, Available=available),
+                    dedupe_key=f"update:{available}",
+                )
+                self._request_maintenance(
+                    [REASON_GAME_UPDATE],
+                    due_at=self.timing.wall(),
+                    policy=POLICY_IMMEDIATE,
+                )
                 return
             if self.settings.mods_update_check and self.settings.mods.managed and self._mods_changed():
-                self.log.info("workshop content changed; restarting to apply it")
-                self._stop_game("mod update")
-                self._prepare_mods()
-                if not self.stop_requested:
-                    self._launch()
+                self.log.info("workshop content changed; planning a restart")
+                self._notify(
+                    "mod-update-detected",
+                    "mods",
+                    "Workshop content changed",
+                    "The staged Workshop content no longer matches the active generation.",
+                    fields=self._common_fields(),
+                    dedupe_key="mods-content-changed",
+                )
+                self._request_maintenance(
+                    [REASON_MODS],
+                    due_at=self.timing.wall(),
+                    policy=POLICY_IMMEDIATE,
+                )
                 return
             if not (self.child and self.child.alive()) and self._can_launch_existing():
                 self.log.warn("server is stopped but the install is verified; relaunching")
@@ -918,7 +1763,82 @@ class Daemon:
                 self.log.warn("resuming the verified install after the failed update")
                 self._launch()
 
+    def _timer_mod_check(self) -> None:
+        """Optional independent Workshop poll.
+
+        A collection can be compared by metadata first: two small API calls
+        instead of re-downloading every pak. The metadata is only a filter — an
+        actual activation still stages and hashes the content. Manual lists have
+        no metadata source, so they fall back to the content check.
+        """
+        selection = self.settings.mods
+        if not selection.managed:
+            return
+        try:
+            if selection.source == "collection" and selection.collection_id is not None:
+                resolved = self.workshop.resolve_collection(selection.collection_id)
+                cached = CollectionCache(self.paths.collection_cache).load(selection.collection_id)
+                if cached is not None and cached.signature() == resolved.signature():
+                    self.log.info(
+                        "mods: collection metadata unchanged",
+                        collection=selection.collection_id,
+                        items=len(resolved.items),
+                    )
+                    return
+                self.log.info(
+                    "mods: collection metadata changed",
+                    collection=selection.collection_id,
+                    items=len(resolved.items),
+                )
+                self._notify(
+                    "mod-update-detected",
+                    "mods",
+                    "Workshop collection changed",
+                    f"Collection {selection.collection_id} changed on Steam; planning a mod update.",
+                    fields=self._common_fields(Collection=str(selection.collection_id)),
+                    dedupe_key=(
+                        f"collection-changed:{selection.collection_id}:"
+                        + hashlib.sha1(repr(resolved.signature()).encode()).hexdigest()[:10]
+                    ),
+                )
+                self._request_maintenance(
+                    [REASON_MODS],
+                    due_at=self.timing.wall(),
+                    policy=POLICY_IMMEDIATE,
+                )
+                return
+            if self._mods_changed():
+                self._notify(
+                    "mod-update-detected",
+                    "mods",
+                    "Workshop content changed",
+                    "The staged Workshop content no longer matches the active generation.",
+                    fields=self._common_fields(),
+                    dedupe_key="mods-content-changed",
+                )
+                self._request_maintenance(
+                    [REASON_MODS],
+                    due_at=self.timing.wall(),
+                    policy=POLICY_IMMEDIATE,
+                )
+        except (SteamError, ModsError, WorkshopError) as error:
+            self.log.warn("mod check failed", reason=error.message)
+            self._publish(health_error=error.message)
+            self._notify(
+                "mod-update-failed",
+                "mods",
+                "Workshop check failed",
+                error.message,
+                severity="warning",
+                fields=self._common_fields(),
+                dedupe_key="mod-check-failed",
+            )
+
     def _mods_changed(self) -> bool:
+        if not self.settings.mods.managed or self.settings.mods.source != "manual":
+            return False
+        if not self.settings.mods.ids:
+            return False
         before = self.mod_manager.active_generation()
         if before is None:
             return False
@@ -940,14 +1860,36 @@ class Daemon:
             self.log.debug("backup deferred; server is not in a running state", state=self.state.state)
             return
         try:
-            self.backups.create(reason="scheduled")
+            info = self.backups.create(reason="scheduled")
         except BackupError as error:
             self.log.error("scheduled backup failed", reason=error.message)
+            self._notify(
+                "backup-failed",
+                "backup",
+                "Scheduled backup failed",
+                error.message,
+                severity="error",
+                fields=self._common_fields(),
+                dedupe_key=f"backup-failed:{error.message[:60]}",
+            )
+            return
+        if info is not None:
+            self._notify(
+                "backup-created",
+                "backup",
+                "Backup created",
+                f"Scheduled backup {info.path.name} written.",
+                fields=self._common_fields(Size=f"{info.size} bytes", Files=str(info.files)),
+                dedupe_key=f"backup:{info.sha256[:12]}",
+            )
 
     # ------------------------------------------------------------------
     # shutdown
     # ------------------------------------------------------------------
     def _finish_stop(self) -> int:
+        if self.plan is not None and self.plan.active and self.plan.state != PLAN_EXECUTING:
+            self.plan.mark_cancelled("container shutdown")
+            self._finish_plan(self.plan, self.timing.wall(), "cancelled-by-container-stop")
         if self.state.state != State.STOPPING.value:
             self._enter(State.STOPPING, self.stop_signal or "shutdown")
         clean = self._stop_game("container stop")
@@ -958,6 +1900,17 @@ class Daemon:
                 self.log.warn("shutdown backup failed", reason=error.message)
         self._enter(State.STOPPED, "clean save confirmed" if clean else "save not confirmed")
         self.log.info("runtime stopped", clean_save=clean)
+        self._notify(
+            "server-stopped",
+            "stopped",
+            "Server stopped",
+            "The world was saved and confirmed." if clean else
+            "The runtime stopped but a clean world save could not be confirmed; "
+            "the newest backup is the safe fallback.",
+            severity="info" if clean else "warning",
+            fields=self._common_fields(),
+            dedupe_key=f"stopped:{int(self.timing.wall())}",
+        )
         # An unconfirmed save is reported loudly but is not a container failure:
         # exiting non-zero here would make a restart loop out of a save warning.
         return 0

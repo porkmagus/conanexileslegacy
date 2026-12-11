@@ -1,7 +1,7 @@
 # Conan Exiles Legacy — Portainer build-from-repository stack.
 #
-# For the period before the GHCR image is published, and for anyone who wants to
-# build their own. In Portainer: Stacks -> Add stack -> Repository.
+# For anyone who wants to build their own image or test a branch. In Portainer:
+# Stacks -> Add stack -> Repository.
 #
 #   Repository URL : https://github.com/porkmagus/conanexileslegacy
 #   Reference      : refs/heads/main

@@ -162,3 +162,157 @@ def test_modlist_is_written_atomically_with_sane_permissions(paths: Paths, fake_
     mods.sync(ModSelection(managed=True, ids=(111,)))
     assert os.stat(paths.modlist).st_mode & 0o777 == 0o640
     assert not list(paths.mods_dir.glob(".tmp-*"))
+
+
+# ---------------------------------------------------------------------------
+# v1.1: change plans, per-item policy, diagnostics
+# ---------------------------------------------------------------------------
+from cond.errors import SteamError  # noqa: E402
+from cond.mods import Generation, ModFile, StagedItem, build_plan  # noqa: E402
+
+
+def staged(mod_id: int, *files: tuple[str, str]) -> StagedItem:
+    entries = tuple(
+        ModFile(mod_id=mod_id, relative_path=name, sha256=digest, size=len(digest))
+        for name, digest in files
+    )
+    return StagedItem(mod_id=mod_id, files=entries)
+
+
+def generation(gen_id: str, items: tuple[StagedItem, ...]) -> Generation:
+    files = tuple(entry for item in items for entry in item.files)
+    return Generation(gen_id, Path("/nonexistent") / gen_id, files, tuple(item.mod_id for item in items))
+
+
+def test_plan_reports_added_removed_changed_reordered_and_unchanged():
+    a = staged(111, ("a.pak", "a1"))
+    b = staged(222, ("b.pak", "b1"))
+    active = generation("old", (a, b))
+    new_a = staged(111, ("a.pak", "a2"))  # changed content
+    d = staged(444, ("d.pak", "d1"))
+    plan = build_plan(active, (b, new_a, d))
+    assert plan.added == (444,)
+    assert plan.changed == (111,)
+    assert plan.reordered == (222,)  # 111 is reported as changed, not reordered
+    assert plan.removed == ()
+    assert plan.unchanged == ()
+    assert plan.has_changes is True
+    assert plan.fingerprint_before == "old"
+    assert plan.verification == "content-hash"
+
+
+def test_pure_reorder_marks_both_sides():
+    a = staged(111, ("a.pak", "a1"))
+    b = staged(222, ("b.pak", "b1"))
+    plan = build_plan(generation("old", (a, b)), (b, a))
+    assert set(plan.reordered) == {111, 222}
+    assert plan.changed == () and plan.added == () and plan.removed == ()
+
+
+def test_plan_removed_items_and_unchanged_set():
+    a = staged(111, ("a.pak", "a1"))
+    b = staged(222, ("b.pak", "b1"))
+    plan = build_plan(generation("old", (a, b)), (a,))
+    assert plan.removed == (222,)
+    assert plan.unchanged == (111,)
+    same = build_plan(generation("old", (a, b)), (a, b))
+    assert same.has_changes is False
+    assert same.unchanged == (111, 222)
+
+
+def test_plan_against_nothing_is_all_added():
+    plan = build_plan(None, (staged(111, ("a.pak", "a1")),))
+    assert plan.added == (111,)
+    assert plan.fingerprint_before is None
+
+
+def test_skip_unavailable_policy_activates_the_remaining_items(paths, fake_steam, make_settings, log):
+    def partial(ids, install_dir):
+        content = install_dir / "steamapps" / "workshop" / "content" / "440900"
+        item = content / "111"
+        item.mkdir(parents=True, exist_ok=True)
+        (item / "a.pak").write_bytes(b"pak")
+        raise SteamError("Workshop items did not produce any .pak files: 222")
+
+    fake_steam.workshop_download = partial  # type: ignore[method-assign]
+    settings = make_settings(
+        mods=ModSelection(managed=True, ids=(111, 222)),
+        mod_skip_unavailable=True,
+    )
+    mods = ModManager(settings, paths, fake_steam, log)
+    result = mods.sync_with_plan(ModSelection(managed=True, ids=(111, 222)))
+    assert result.generation is not None
+    assert result.generation.ids == (111,)
+    assert result.skipped == (222,)
+    assert "111" in paths.modlist.read_text()
+
+
+def test_without_skip_policy_a_partial_download_keeps_the_previous_generation(
+    paths, fake_steam, make_settings, log
+):
+    paths.mods_dir.mkdir(parents=True, exist_ok=True)
+    paths.modlist.write_text("Z:/previous.pak\n", encoding="utf-8")
+
+    def partial(ids, install_dir):
+        content = install_dir / "steamapps" / "workshop" / "content" / "440900"
+        item = content / "111"
+        item.mkdir(parents=True, exist_ok=True)
+        (item / "a.pak").write_bytes(b"pak")
+        raise SteamError("workshop unavailable")
+
+    fake_steam.workshop_download = partial  # type: ignore[method-assign]
+    mods = ModManager(make_settings(mods=ModSelection(managed=True, ids=(111, 222))), paths, fake_steam, log)
+    with pytest.raises(SteamError):
+        mods.sync_with_plan(ModSelection(managed=True, ids=(111, 222)))
+    assert paths.modlist.read_text() == "Z:/previous.pak\n"
+    state = json.loads(paths.mods_state.read_text())
+    assert state["result"] == "failed"
+
+
+def test_diagnostics_reads_the_active_generation_without_writing(paths, fake_steam, make_settings, log):
+    fake_steam.workshop_files = {111: ["a.pak"], 222: ["b.pak"]}
+    settings = make_settings(mods=ModSelection(managed=True, ids=(111, 222)))
+    mods = ModManager(settings, paths, fake_steam, log)
+    result = mods.sync_with_plan(ModSelection(managed=True, ids=(111, 222)))
+    before = paths.modlist.read_bytes()
+
+    payload = mods.diagnostics(names={111: "Alpha"})
+    assert payload["mode"] == "managed"
+    assert payload["generation"] == result.generation.generation_id
+    assert [entry["id"] for entry in payload["mods"]] == [111, 222]
+    assert [entry["order"] for entry in payload["mods"]] == [1, 2]
+    assert payload["mods"][0]["name"] == "Alpha"
+    assert payload["mods"][0]["verification"] == "recorded"
+    assert payload["total_bytes"] > 0
+    assert paths.modlist.read_bytes() == before
+    assert payload["last_check"]["result"] == "activated"
+
+
+def test_diagnostics_detects_missing_and_modified_files(paths, fake_steam, make_settings, log):
+    fake_steam.workshop_files = {111: ["a.pak"]}
+    settings = make_settings(mods=ModSelection(managed=True, ids=(111,)))
+    mods = ModManager(settings, paths, fake_steam, log)
+    result = mods.sync_with_plan(ModSelection(managed=True, ids=(111,)))
+    assert result.generation is not None
+    pak = result.generation.directory / "111" / "a.pak"
+    original = pak.read_bytes()
+    pak.write_bytes(original + b"x")  # size mismatch
+    payload = mods.diagnostics()
+    assert payload["mods"][0]["verification"] == "mismatch"
+    pak.unlink()
+    payload = mods.diagnostics()
+    assert payload["mods"][0]["verification"] == "missing"
+    assert payload["mods"][0]["missing"] == ["a.pak"]
+
+
+def test_diagnostics_hash_verification_detects_same_size_corruption(paths, fake_steam, make_settings, log):
+    fake_steam.workshop_files = {111: ["a.pak"]}
+    settings = make_settings(mods=ModSelection(managed=True, ids=(111,)))
+    mods = ModManager(settings, paths, fake_steam, log)
+    result = mods.sync_with_plan(ModSelection(managed=True, ids=(111,)))
+    pak = result.generation.directory / "111" / "a.pak"
+    data = bytearray(pak.read_bytes())
+    data[0] ^= 0xFF
+    pak.write_bytes(bytes(data))
+    assert mods.diagnostics()["mods"][0]["verification"] == "recorded"
+    assert mods.diagnostics(verify_hashes=True)["mods"][0]["verification"] == "mismatch"

@@ -3,14 +3,127 @@
 All notable changes to this project are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer.
 
-## Unreleased — 1.0.0
+## Unreleased — 1.1.0
+
+Release target **1.1.0**, candidate **1.1.0-rc.1**. This entry covers the whole
+milestone: Workshop collections, mod diagnostics, one maintenance scheduler,
+optional Discord notifications, and a redesigned landing page. The v1.0 runtime
+is unchanged in behaviour when none of the new options are set.
+
+Nothing here is published yet: the registry carries `latest`, `1.0.0` and
+`1.0.0-rc.1`, all the same digest, and none of them contains this v1.1 runtime.
+Publishing the candidate and promoting it are owner-controlled steps in the
+[release runbook](docs/release-runbook.md).
+
+### Added
+
+- **Workshop collections.** `MOD_COLLECTION_ID` resolves one public collection
+  through the official Steam Web API (`GetCollectionDetails` +
+  `GetPublishedFileDetails`), with no Steam account and no API key. Author
+  `sortorder` is preserved (gaps included), duplicates are removed first-wins,
+  and nested collections, wrong-app items and unavailable items are explicit
+  statuses instead of silent skips. Bounded responses, timeouts, retries,
+  backoff and no redirects.
+- **Explicit destructive-change policy.** `MOD_ALLOW_EMPTY` and
+  `MOD_SKIP_UNAVAILABLE` are required before a collection can clear the active
+  set or drop an unusable item. A transient failure never clears it.
+- **Collection preview and cache.** `conand mods collection <id>` (human and
+  `--json`, plus `--offline`) lists every child and the exact `MOD_IDS`
+  equivalent. The last validated resolution is cached atomically and is never
+  used to authorise an activation by itself.
+- **Deterministic mod change plans.** Staged SHA-256 values are compared with the
+  active generation and classified as added, removed, changed, reordered,
+  unchanged or unavailable. `conand mods plan` stages without activating.
+- **Per-item retries.** A single deleted/private item no longer restarts the
+  download of the whole list; failures are reported per id.
+- **Mod diagnostics.** `conand mods status [--json] [--verify] [--online]`
+  reports mode, source, generation, load order, per-mod files/bytes/hash state,
+  missing paks, wrong app and the last operation's error. Read-only: no locks,
+  no live-world changes.
+- **Independent mod polling.** `MOD_CHECK_INTERVAL` polls mods separately from
+  `UPDATE_INTERVAL`. Collections are compared by metadata first (two small API
+  calls) and only re-downloaded when they changed; content hashes remain the
+  authority.
+- **Scheduled restarts.** `RESTART_SCHEDULE` / `RESTART_DAYS` use the configured
+  IANA `TZ`. DST rules: nonexistent local times are skipped, ambiguous times run
+  once, missed slots are never replayed after a restart, and a suspended host
+  does not execute a late slot.
+- **Player-aware maintenance.** `MAINTENANCE_PLAYER_POLICY=immediate|empty|defer`,
+  `MAINTENANCE_MAX_DEFER_SECONDS` and `MAINTENANCE_FORCE_AFTER_DEFER`. An unknown
+  or stale A2S count is never treated as empty. One plan coalesces scheduled
+  restarts, game updates, mod changes and manual requests into a single stop.
+- **Countdown and manual control.** `MAINTENANCE_WARN_MINUTES` announces each
+  threshold once over RCON when it is configured. `conand maintenance status`,
+  `request` and `cancel` use a service-user-owned request file, request ids and
+  idempotent consumption; there is no network admin endpoint.
+- **Additive status keys.** `conand status` now reports `maintenance`,
+  `next_restart`, `next_restart_local`, `mods_state` and `notify` without
+  changing existing keys.
+- **Optional Discord notifications.** `DISCORD_WEBHOOK_URL` or
+  `DISCORD_WEBHOOK_URL_FILE`, `DISCORD_EVENTS` categories, official-host
+  allowlist, HTTPS only, no redirects, no mentions, secret redaction, bounded
+  queue, 429/5xx retry with capped `Retry-After`, permanent 4xx drop, and a
+  bounded shutdown. `conand notify status` / `test [--yes]`.
+- **New landing page and original artwork.** Rewritten README with a
+  paste-ready Portainer stack, one-command Compose path, feature grid,
+  configuration table, single-source Compose embedding and original SVG artwork
+  (hero, emblem, feature icons, architecture diagram) plus a 1280×640 social
+  preview rendered locally.
+- **Tests.** 108 new unit tests: collection ordering/caching/HTTP failures, DST
+  and missed slots, plan coalescing, deferral/force/requeue, unknown player
+  counts, countdown thresholds, notification retries/redaction/saturation,
+  mod plans, diagnostics and the new CLI. Integration suite extended for the new
+  read-only commands and configuration errors.
+
+### Changed
+
+- Runtime version is `1.1.0`; the state file schema is version 2 (additive,
+  backward compatible — v1.0 state files are read with defaults).
+- Mod generation materialisation takes an explicit staging directory instead of
+  globbing for it, and writes `mods-state.json` after every managed operation.
+- The scheduled-update path now creates a maintenance plan instead of stopping
+  the game inline. With the default `immediate` policy the observable behaviour
+  for existing deployments is unchanged.
+- A scheduled plan absorbs a game update detected inside its warning window, so
+  one restart performs both operations.
+
+### Fixed
+
+- `next_threshold` now selects the most urgent threshold instead of the first
+  descending one, so a late wakeup announces "1 minute" rather than "15".
+- A first start with no schedule state no longer reports eight days of "missed"
+  restarts; missed slots require a known previous handling time.
+- The maintenance plan state is persisted on every transition instead of waiting
+  for the five-second status sample, so `conand status` never shows a stale plan.
+- Entrypoint setup logs go to stderr, so `docker run <image> conand … --json`
+  produces parseable stdout instead of mixing progress lines into the JSON.
+
+### Known limitations
+
+- No public metadata field distinguishes Legacy from Enhanced mods; both use app
+  440900. Download success is not a compatibility verdict.
+- A collection's `sortorder` is author-defined and can change; pin `MOD_IDS` when
+  the order must be immutable.
+- `RESTART_SCHEDULE` has one time list for all selected days.
+- Discord is the only notification transport. There is no bot and no inbound
+  command surface.
+- The README describes the features on `main`; the published image is still
+  `1.0.0` until the owner publishes and promotes `1.1.0-rc.1`.
+
+## 1.0.0 — 2026-12-11
+
+First stable image, promoted byte-for-byte from `1.0.0-rc.1`. `latest`, `1.0.0`
+and `1.0.0-rc.1` resolve to the same digest
+(`sha256:026512653b34bf07b99a21147756e116df00659ffb0ff78670270d58061658c3`). No
+GitHub Release or git tag was created yet. The notes below describe the 1.0
+runtime.
 
 Release candidate on `main` (the branch was renamed from `master` and the project
 left its upstream fork on 2026-12-11). Acceptance gates G1–G3 and G5–G9 were
 verified against the real Legacy depot (build `24269196`) on a native AMD64 host.
 G2's character-creation/reconnect step, G5's modded client join and G4's public
-listing are still open; G4 was waived for the merge only. The image is **not**
-published and carries no tag. See `docs/release-checklist.md`.
+listing are still open; G4 was waived for the merge only. See
+`docs/release-checklist.md`.
 
 ### Added
 

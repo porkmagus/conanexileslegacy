@@ -118,6 +118,10 @@ Steam client session inside the container.
     ├── update.json                     update journal
     ├── ownership.txt                   one-time UID/GID adoption record
     ├── install.txt                     rendered SteamCMD script
+    ├── collection-cache.json           last validated Workshop collection (preview only)
+    ├── mods-state.json                 last managed mod operation (diagnostics)
+    ├── maintenance.json                last handled restart slot + result
+    ├── maintenance-request.json        operator request, consumed by the daemon
     ├── locks/                          flock files
     └── mods/{staging,gens}/            staging and immutable mod generations
 /wine                           WINEPREFIX
@@ -134,18 +138,53 @@ Steam client session inside the container.
 | `cond/ini.py` | comment-preserving INI editing |
 | `cond/kv.py` | Valve KeyValues (app info, app manifest) |
 | `cond/steam.py` | SteamCMD invocation, branch resolution, verification |
-| `cond/mods.py` | staging, generations, atomic modlist activation |
+| `cond/workshop.py` | Steam Web API collection resolution, metadata, cache |
+| `cond/mods.py` | staging, generations, change plans, atomic modlist activation, diagnostics |
+| `cond/schedule.py` | timezone-aware restart slots, DST rules, persisted slot state |
+| `cond/maintenance.py` | plan object, reason coalescing, player policy decisions |
+| `cond/events.py` | event model, filtering/dedupe, bounded Discord transport |
 | `cond/backup.py` | SQLite snapshots, archives, retention, restore |
-| `cond/a2s.py` | A2S query (readiness) |
+| `cond/a2s.py` | A2S query (readiness and player counts) |
 | `cond/rcon.py` | Source RCON client (broadcast only) |
-| `cond/daemon.py` | state machine, process supervision, signals, scheduling |
+| `cond/daemon.py` | state machine, process supervision, signals, the single maintenance owner |
 | `cond/cli.py` | operator commands and the healthcheck entry point |
+
+## Maintenance and events
+
+```
+timer / poll / manual request
+        │
+        ▼
+  one MaintenancePlan  ── reasons: scheduled-restart | game-update | mods | manual
+        │                 due_at, deadline, policy, thresholds_sent, state
+        ▼
+  stop → backup → (SteamCMD) → (mod generation) → launch
+        │
+        └── events ──► bounded queue ──► Discord webhook (opt-in)
+```
+
+Every timer and every operator request goes through `Daemon._request_maintenance`.
+A pending plan absorbs new reasons instead of producing a second restart. The
+plan state machine is `planned → counting → (deferred) → executing → done |
+skipped | failed | cancelled`.
+
+* Calendar slots come from `cond/schedule.py` in the configured IANA timezone.
+  Only the last handled slot is persisted, so a reboot cannot replay an overdue
+  restart.
+* Player counts come from A2S, refreshed on demand at the due time and during a
+  deferral. `None` is unknown and never counts as empty.
+* RCON is used for the countdown and the shutdown announcement only. It is never
+  published by a shipped compose file.
+* Notifications are emitted after the decision, never before it. A webhook
+  failure cannot change a plan's outcome.
 
 ## Test strategy
 
 - **Unit** (`tests/unit`, pytest): every module against fixtures — fake SteamCMD
   binaries, a protocol-faithful RCON server, a real UDP A2S responder, real SQLite
-  databases in WAL mode, and a fake game that can save, ignore signals or crash.
+  databases in WAL mode, a fake game that can save, ignore signals or crash, an
+  injectable Steam Web API opener, fake clocks for DST and deferral, and a fake
+  Discord transport for 429/5xx/4xx, redaction and queue saturation.
 - **Container integration** (`tests/integration/run.sh`): the real image —
   installed packages, entrypoint privilege drop, ownership adoption, config,
   backup/restore round trip, and a full install→launch→SIGTERM→clean-save cycle

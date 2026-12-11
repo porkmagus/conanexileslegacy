@@ -179,6 +179,39 @@ docker compose exec conan stat -c '%U:%G %n' /conanexiles/ConanSandbox/Saved
 
 Both should show your `PUID:PGID`.
 
+## 4. v1.0 → v1.1
+
+v1.1 is additive. An existing v1.0 `.env` behaves identically: no scheduled
+restart, no Discord call, no collection resolution, the same immediate update
+behaviour and the same named volumes. You do not need to change anything.
+
+To adopt the new features:
+
+1. Pull the new image (or build the candidate) and start it with the same
+   volumes. The runtime writes new files under `.conand/` only; it does not
+   migrate or delete world data.
+2. Pick one mod source: `MOD_IDS` (existing) or `MOD_COLLECTION_ID` (new). Never
+   both. A collection is resolved on start; the first resolve writes
+   `collection-cache.json`.
+3. Add `RESTART_SCHEDULE` and, if you want players protected,
+   `MAINTENANCE_PLAYER_POLICY=empty` or `defer`. `immediate` is the default and
+   preserves the old behaviour.
+4. Optionally set a Discord webhook. Use the file input
+   (`DISCORD_WEBHOOK_URL_FILE`) if your deployment inspects environments.
+
+Verify the migration on a disposable copy first:
+
+```bash
+docker compose exec conan conand status --json        # new keys, old values intact
+docker compose exec conan conand mods status --json   # source=preserved or manual
+docker compose exec conan conand maintenance status --json
+docker compose exec conan conand notify status --json
+```
+
+Rollback is the v1.0 image against the same volumes. The new state files are
+ignored by v1.0; the world database is the game's and is untouched by the
+migration.
+
 ## Rolling back
 
 Keep the old image tag and compose file until the new server has been validated.

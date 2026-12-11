@@ -228,6 +228,17 @@ class SteamClient:
 
     # ---- workshop --------------------------------------------------------
     def workshop_download(self, ids: tuple[int, ...], install_dir: Path) -> None:
+        """Download Workshop items, retrying *individual* failures only.
+
+        A batch invocation is tried first so forty items cost one SteamCMD run.
+        If the invocation itself fails (Steam unreachable, timeout), the batch is
+        retried according to ``STEAM_RETRIES`` and the call fails: per-item
+        retries would multiply a network outage by the size of the mod list.
+
+        If the batch command ran but some items produced no ``.pak``, each of
+        those items gets one bounded single-item attempt. That is the deleted or
+        private mod case: it must not restart the download of the other 39.
+        """
         if not ids:
             return
         lines = "\n".join(f"workshop_download_item {WORKSHOP_APP_ID} {item} validate" for item in ids)
@@ -238,7 +249,7 @@ class SteamClient:
         install_dir.mkdir(parents=True, exist_ok=True)
         write_text_atomic(script_path, script, mode=0o600)
         attempts = max(1, self.settings.steam_retries + 1)
-        last_error: Exception | None = None
+        last_error: SteamError | None = None
         for attempt in range(1, attempts + 1):
             try:
                 self._invoke(
@@ -247,22 +258,76 @@ class SteamClient:
                     purpose="workshop",
                 )
                 last_error = None
-                break
             except SteamError as error:
                 last_error = error
                 self.log.warn("workshop download attempt failed", attempt=attempt, reason=error.message)
+                continue
+            missing = self._missing_items(ids, install_dir)
+            if not missing:
+                return
+            # The invocation worked; the remaining items failed on their own.
+            # Stop repeating the whole batch (that is the 40-item restart loop).
+            break
+
+        missing = self._missing_items(ids, install_dir)
+        if missing and last_error is None and len(ids) > 1:
+            failed: dict[int, str] = {}
+            for mod_id in missing:
+                reason = self._download_one(mod_id, install_dir)
+                if reason is not None:
+                    failed[mod_id] = reason
+            still_missing = self._missing_items(tuple(failed) if failed else tuple(missing), install_dir)
+            for mod_id in failed:
+                if mod_id not in still_missing:
+                    failed.pop(mod_id, None)
+            missing = [mod_id for mod_id in missing if mod_id in failed or mod_id in still_missing]
+            if not missing:
+                return
+            detail = "; ".join(f"{mod_id}: {failed.get(mod_id, 'no .pak produced')}" for mod_id in missing)
+            raise SteamError(
+                f"workshop download failed after {attempts} attempt(s): {detail}",
+                hint="the item may be private, removed, or not a Legacy mod",
+            )
+
         if last_error is not None:
-            raise SteamError(f"workshop download failed after {attempts} attempt(s): {last_error}")
-        missing = [
-            item
-            for item in ids
-            if not any((install_dir / "steamapps" / "workshop" / "content" / str(WORKSHOP_APP_ID) / str(item)).glob("**/*.pak"))
-        ]
+            raise SteamError(
+                f"workshop download failed after {attempts} attempt(s): {last_error.message}",
+            )
         if missing:
             raise SteamError(
                 "Workshop items did not produce any .pak files: " + ", ".join(map(str, missing)),
                 hint="the item may be private, removed, or not a Legacy mod",
             )
+
+    def _download_one(self, mod_id: int, install_dir: Path) -> str | None:
+        """One bounded attempt for one item. Returns a failure reason or None."""
+        from .ini import write_text_atomic
+
+        script_path = install_dir / f"workshop-{mod_id}.txt"
+        script = MODS_SCRIPT_TEMPLATE.format(
+            install_dir=install_dir,
+            lines=f"workshop_download_item {WORKSHOP_APP_ID} {mod_id} validate",
+        )
+        write_text_atomic(script_path, script, mode=0o600)
+        try:
+            self._invoke(
+                ["+runscript", str(script_path)],
+                timeout=max(self.settings.steam_timeout, 120),
+                purpose=f"workshop item {mod_id}",
+            )
+        except SteamError as error:
+            return error.message
+        return None
+
+    @staticmethod
+    def _missing_items(ids: tuple[int, ...], install_dir: Path) -> list[int]:
+        content = install_dir / "steamapps" / "workshop" / "content" / str(WORKSHOP_APP_ID)
+        missing: list[int] = []
+        for item in ids:
+            item_dir = content / str(item)
+            if not item_dir.is_dir() or not any(item_dir.glob("**/*.pak")):
+                missing.append(item)
+        return missing
 
     def steamcmd_version(self) -> str:
         try:

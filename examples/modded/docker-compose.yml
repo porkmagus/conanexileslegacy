@@ -3,7 +3,7 @@
 #   cp ../../.env.example .env    # set ADMIN_PASSWORD
 #   docker compose up -d
 #
-# Before the image is published, append the repository's build overlay:
+# To build from source, append the repository's build overlay:
 #   docker compose -f docker-compose.yml -f ../../docker-compose.build.yml up -d --build
 #
 # 880454836 is Pippi, a long-standing Legacy-compatible server-side mod and the

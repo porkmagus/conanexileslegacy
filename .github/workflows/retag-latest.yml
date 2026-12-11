@@ -1,0 +1,110 @@
+name: Retag latest
+
+# Moves the moving `latest` tag onto an already-tested digest without rebuilding
+# and without creating a stable version tag. This is how `:latest` stays a valid
+# image for people who do not want to think about version numbers, while stable
+# versions remain immutable.
+#
+# It never builds, never changes a version tag and never deletes anything.
+on:
+  workflow_dispatch:
+    inputs:
+      source_version:
+        description: "Existing tag to copy, e.g. 1.0.0-rc.1"
+        required: true
+        type: string
+      expected_digest:
+        description: "Digest that source_version must resolve to (sha256:…)"
+        required: true
+        type: string
+      confirm:
+        description: 'Type "retag" to confirm'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-publish
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/porkmagus/conanexileslegacy
+
+jobs:
+  retag:
+    name: Point latest at a tested digest
+    if: inputs.confirm == 'retag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Validate inputs
+        env:
+          SOURCE: ${{ inputs.source_version }}
+          DIGEST: ${{ inputs.expected_digest }}
+        run: |
+          set -euo pipefail
+          semver='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'
+          if ! printf '%s' "$SOURCE" | grep -Eq "$semver"; then
+            echo "::error::source_version '$SOURCE' is not SemVer"; exit 1
+          fi
+          if ! printf '%s' "$DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "::error::expected_digest must look like sha256:<64 hex characters>"; exit 1
+          fi
+          echo "SOURCE=$SOURCE" >> "$GITHUB_ENV"
+          echo "DIGEST=$DIGEST" >> "$GITHUB_ENV"
+
+      - name: Install skopeo (byte-identical copy)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | skopeo login ghcr.io --username "$GHCR_ACTOR" --password-stdin
+
+      - name: Verify the source digest
+        run: |
+          set -euo pipefail
+          actual="sha256:$(skopeo inspect --raw "docker://${IMAGE}:${SOURCE}" | sha256sum | cut -d' ' -f1)"
+          if [ "$actual" != "$DIGEST" ]; then
+            echo "::error::${IMAGE}:${SOURCE} resolves to $actual, not the expected $DIGEST."
+            echo "Refusing to move latest onto an image that was not the tested one."
+            exit 1
+          fi
+          echo "source resolves to the expected digest"
+
+      - name: Move latest
+        run: |
+          set -euo pipefail
+          skopeo copy --all "docker://${IMAGE}@${DIGEST}" "docker://${IMAGE}:latest"
+          actual="sha256:$(skopeo inspect --raw "docker://${IMAGE}:latest" | sha256sum | cut -d' ' -f1)"
+          if [ "$actual" != "$DIGEST" ]; then
+            echo "::error::latest resolves to $actual instead of $DIGEST"
+            exit 1
+          fi
+          echo "::notice::${IMAGE}:latest now points at ${DIGEST}"
+
+      - name: Record the retag
+        run: |
+          set -euo pipefail
+          {
+            echo "### latest retagged"
+            echo
+            echo '```'
+            echo "$IMAGE:latest  ->  $DIGEST"
+            echo "copied from: $IMAGE:$SOURCE"
+            echo '```'
+            echo
+            echo "No stable version tag was created or changed."
+          } >> "$GITHUB_STEP_SUMMARY"

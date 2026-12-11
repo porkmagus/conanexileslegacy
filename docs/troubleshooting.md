@@ -162,6 +162,55 @@ never edits `modlist.txt`.
 Private, removed, or not a Conan mod. Anonymous SteamCMD cannot download it.
 Remove the id or install the pak manually in preserve mode.
 
+### A scheduled restart did not run
+
+Check `conand maintenance status --json`. A slot that passed while the container
+was not running is recorded as `missed-while-stopped` and is intentionally not
+replayed. A slot more than two minutes overdue while running is also skipped.
+Times are local to `TZ`; `04:30` is not 04:30 UTC unless `TZ=UTC`.
+
+### A scheduled restart is stuck in `deferred`
+
+The player policy is waiting for an empty server. The `player_count` in the plan
+shows what A2S reported; `null` means unknown, not zero. `defer` waits until the
+next slot, `empty` waits up to `MAINTENANCE_MAX_DEFER_SECONDS` and then requeues
+once. Set `MAINTENANCE_FORCE_AFTER_DEFER=true` with `empty` if a deadline must
+restart with players online.
+
+### `MOD_IDS and MOD_COLLECTION_ID are mutually exclusive`
+
+Two sources of truth are configured. Remove one. An empty `MOD_IDS=` still counts
+as set.
+
+### `collection ... has N unusable entries`
+
+One or more items are private, removed, nested or for another app. The previous
+generation is still running. Remove them from the collection, or opt in to
+partial activation with `MOD_SKIP_UNAVAILABLE=true`.
+
+### `collection ... resolves to no usable mods`
+
+The collection is empty (or every item is unusable). Nothing was cleared. Fix the
+collection, or set `MOD_ALLOW_EMPTY=true` deliberately.
+
+### `cannot reach the Steam Web API`
+
+The container needs outbound HTTPS to `api.steampowered.com` for collection
+resolution. With an existing generation the server keeps running on it; on a
+fresh install it fails closed. Retry later or switch to `MOD_IDS`.
+
+### Discord messages do not arrive
+
+`conand notify status` shows the destination (never the URL) and
+`conand status --json` includes `notify` counters and `last_error`. A `401`/`404`
+means the webhook was deleted or rotated; `429` is a rate limit the runtime
+backs off from. Check outbound HTTPS to `discord.com`.
+
+### `notifications are not configured`
+
+No webhook is set. That is the default and is not an error unless you asked for a
+test.
+
 ## Where things are
 
 | Path | Contents |

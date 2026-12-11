@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 READ_ONLY = "read"
-RELEASE_WORKFLOWS = {"release-candidate.yml", "promote.yml"}
+RELEASE_WORKFLOWS = {"release-candidate.yml", "promote.yml", "retag-latest.yml"}
 
 
 def steps_of(workflow: dict) -> list[tuple[str, dict]]:

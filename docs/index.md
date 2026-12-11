@@ -6,9 +6,12 @@ Start from the question you have, not from the file tree.
 
 | Task | Read |
 | --- | --- |
-| Install it for the first time | [README quick start](../README.md#quick-start) |
+| Install it for the first time | [README start here](../README.md#start-here) |
 | Understand every setting | [configuration.md](configuration.md) |
 | Add or change Workshop mods | [mods.md](mods.md) |
+| Use a Workshop collection instead of an id list | [mods.md](mods.md#collections) |
+| Schedule restarts and protect online players | [automation.md](automation.md) |
+| Get Discord notifications | [notifications.md](notifications.md) |
 | Back up a world, or restore one | [backups-and-restore.md](backups-and-restore.md) |
 | Move an existing server onto this image | [migration.md](migration.md) |
 | Fix something that is broken | [troubleshooting.md](troubleshooting.md) |
@@ -35,6 +38,9 @@ Start from the question you have, not from the file tree.
 | File | Contents |
 | --- | --- |
 | [configuration.md](configuration.md) | Variables, ranges, INI mapping, precedence |
+| [mods.md](mods.md) | Collections, generations, change plans, diagnostics |
+| [automation.md](automation.md) | Schedules, player policies, DST, manual requests |
+| [notifications.md](notifications.md) | Optional Discord webhook, categories, failure behaviour |
 | [architecture.md](architecture.md) | State machine, locks, failure design, module map |
 | [security.md](security.md) | Threat model, secrets, RCON, hardening, supply chain |
 | [development/progress.md](development/progress.md) | Build history and decisions |

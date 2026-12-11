@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 380" width="1200" height="380" role="img" aria-labelledby="title desc">
+  <title id="title">Container architecture</title>
+  <desc id="desc">Docker Engine runs one conand process, which drives SteamCMD and Wine, writes to three persistent volumes, and can optionally post events to Discord.</desc>
+    <defs>
+    <radialGradient id="bg" cx="52%" cy="38%" r="78%">
+      <stop offset="0" stop-color="#1D1812"/>
+      <stop offset="0.55" stop-color="#0C0E11"/>
+      <stop offset="1" stop-color="#060708"/>
+    </radialGradient>
+    <linearGradient id="bronze" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#E8B76B"/>
+      <stop offset="0.45" stop-color="#C98A3C"/>
+      <stop offset="1" stop-color="#8A5A24"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#E8B76B" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#C98A3C" stop-opacity="0.15"/>
+    </linearGradient>
+    <pattern id="grid" width="44" height="44" patternUnits="userSpaceOnUse">
+      <path d="M44 0H0V44" fill="none" stroke="#E7DCC7" stroke-opacity="0.045" stroke-width="1"/>
+    </pattern>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="14" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="26"/>
+    </filter>
+    <linearGradient id="dune" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#241A10"/>
+      <stop offset="1" stop-color="#0A0B0C"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="380" rx="18" fill="#08090B"/>
+  <rect x="1" y="1" width="1198" height="378" rx="18" fill="none" stroke="#C98A3C" stroke-opacity="0.22"/>
+  <g font-family="'SFMono-Regular', 'Cascadia Mono', Menlo, Consolas, monospace">
+    <text x="40" y="52" font-family="'SFMono-Regular', 'Cascadia Mono', Menlo, Consolas, monospace" font-size="15" font-weight="600" fill="#E8B76B" letter-spacing="2" opacity="1" text-anchor="start">ONE CONTAINER</text>
+    <text x="1160" y="52" font-family="'SFMono-Regular', 'Cascadia Mono', Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="#A99C85" letter-spacing="0" opacity="1" text-anchor="end">no database · no extra service</text>
+    <rect x="40" y="86" width="230" height="112" fill="#12151A" stroke="#C98A3C" stroke-opacity="0.45" stroke-width="2" rx="12"/>
+    <text x="64" y="124" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="600" fill="#E7DCC7" letter-spacing="0" opacity="1" text-anchor="start">Docker Engine</text>
+    <text x="64" y="152" font-family="'SFMono-Regular', 'Cascadia Mono', Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="#A99C85" letter-spacing="0" opacity="1" text-anchor="start">linux/amd64</text>
+    <text x="64" y="174" font-family="'SFMono-Regular', 'Cascadia Mono', Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="#A99C85" letter-spacing="0" opacity="1" text-anchor="start">compose / portainer</text>
+    <rect x="330" y="86" width="300" height="112" fill="#12151A" stroke="#C98A3C" stroke-opacity="0.45" stroke-width="2" rx="12"/>
+    <text x="354" y="124" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="600" fill="#E8B76B" letter-spacing="0" opacity="1" text-anchor="start">conand</text>
+    <text x="354" y="152" font-family="'SFMono-Regular', 'Cascadia Mono', Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="#A99C85" letter-spacing="0" opacity="1" text-anchor="start">the single lifecycle owner</text>
+    <text x="354" y="174" font-family="'SFMono-Regular', 'Cascadia Mono', Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="#A99C85" letter-spacing="0" opacity="1" text-anchor="start">install · mods · schedule</text>
+    <rect x="690" y="86" width="300" height="112" fill="#12151A" stroke="#C98A3C" stroke-opacity="0.45" stroke-width="2" rx="12"/>
+    <text x="714" y="124" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="600" fill="#E7DCC7" letter-spacing="0" opacity="1" text-anchor="start">SteamCMD + Wine</text>
+    <text x="714" y="152" font-family="'SFMono-Regular', 'Cascadia Mono', Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="#A99C85" letter-spacing="0" opacity="1" text-anchor="start">Legacy depot 443030</text>
+    <text x="714" y="174" font-family="'SFMono-Regular', 'Cascadia Mono', Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="#A99C85" letter-spacing="0" opacity="1" text-anchor="start">Windows server binaries</text>
+    <rect x="330" y="248" width="660" height="92" fill="#12151A" stroke="#C98A3C" stroke-opacity="0.45" stroke-width="2" rx="12"/>
+    <text x="354" y="282" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="19" font-weight="600" fill="#E7DCC7" letter-spacing="0" opacity="1" text-anchor="start">Persistent volumes</text>
+    <text x="354" y="314" font-family="'SFMono-Regular', 'Cascadia Mono', Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="#A99C85" letter-spacing="0" opacity="1" text-anchor="start">legacy_data /conanexiles · legacy_wine /wine · legacy_backups /backups</text>
+    <path d="M270 142 H322" stroke="#C98A3C" stroke-width="2.5" marker-end="url(#arrow)"/>
+    <path d="M630 142 H682" stroke="#C98A3C" stroke-width="2.5" marker-end="url(#arrow)"/>
+    <path d="M480 198 V240" stroke="#C98A3C" stroke-width="2.5" marker-end="url(#arrow)"/>
+    <path d="M990 142 C1040 142 1040 96 1080 96" fill="none" stroke="#A99C85" stroke-width="1.6" stroke-dasharray="5 5" marker-end="url(#arrowDim)"/>
+    <rect x="960" y="60" width="200" height="34" rx="8" fill="none" stroke="#A99C85" stroke-opacity="0.5" stroke-dasharray="4 4"/>
+    <text x="1060" y="82" font-family="'SFMono-Regular', 'Cascadia Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#A99C85" letter-spacing="0" opacity="1" text-anchor="middle">Discord (opt-in)</text>
+  </g>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#C98A3C"/>
+    </marker>
+    <marker id="arrowDim" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#A99C85"/>
+    </marker>
+  </defs>
+</svg>

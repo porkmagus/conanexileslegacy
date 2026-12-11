@@ -102,6 +102,23 @@ check "passwords stay out of a debug log" bash -c '
 ' "$work/log.txt"
 
 # ---------------------------------------------------------------------------
+# v1.1 read-only surfaces and configuration validation
+# ---------------------------------------------------------------------------
+check_output "mods status is read-only" '"mode": "preserved"' \
+    /usr/local/bin/conand mods status --json
+check_output "maintenance status is read-only" '"maintenance": null' \
+    /usr/local/bin/conand maintenance status --json
+check_output "notifications are disabled by default" '"enabled": false' \
+    /usr/local/bin/conand notify status --json
+check "entrypoint keeps machine-readable stdout clean" bash -c '
+    /entrypoint.sh notify status --json 2>/dev/null | python3 -c "import json,sys; json.load(sys.stdin)"
+'
+check_output "a bad restart schedule is rejected" "RESTART_SCHEDULE" \
+    bash -c 'RESTART_SCHEDULE=25:00 /usr/local/bin/conand config 2>&1; exit 0'
+check_output "both mod sources are rejected" "mutually exclusive" \
+    bash -c 'MOD_IDS=111 MOD_COLLECTION_ID=222 /usr/local/bin/conand config 2>&1; exit 0'
+
+# ---------------------------------------------------------------------------
 # backup + restore round trip on a real SQLite database
 # ---------------------------------------------------------------------------
 db="$CONAND_ROOT/ConanSandbox/Saved/game.db"
