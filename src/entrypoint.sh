@@ -3,7 +3,7 @@
 source /var/lib/conanexiles/redis_cmds.sh
 
 # defaults
-if [ -z $CONANEXILES_INSTANCENAME ]
+if [ -z "${CONANEXILES_INSTANCENAME:-}" ]
 then
     _config_folder="/conanexiles/ConanSandbox/Saved/Config/WindowsServer"
 else
@@ -34,8 +34,8 @@ Scalability|\
 ServerSettings\
 "
 
-# Matchgroup 3 can be unspecific like that, because Keys have no "_" in Exiles Config
-_env_regex="CONANEXILES_([a-zA-Z]+)_(.*)_(.*)=(.*)"
+# Sections cannot contain underscores in this environment convention; keys may.
+_env_regex="^CONANEXILES_([a-zA-Z]+)_([^_]+)_([^=]+)=(.*)$"
 
 init_master_server_instance() {
     [[ $CONANEXILES_MASTERSERVER == 1 ]] && redis_cmd_proxy redis_set_master_server_instance
@@ -45,7 +45,7 @@ init_supervisor_conanexiles_cmd() {
     _target="/etc/supervisor/conf.d/conanexiles.conf"
 
     # set default cmdswitch
-    sed -E "s/(command=wine64.*)/command=wine64 \/conanexiles\/ConanSandboxServer.exe -nosteamclient -game -server -log/" -i "${_target}"
+    sed -E "s/(command=wine64.*)/command=wine64 \/conanexiles\/ConanSandbox\/Binaries\/Win64\/ConanSandboxServer-Win64-Shipping.exe -nosteamclient -game -server -log/" -i "${_target}"
 
     # add usedir switch if instancename given
     if [ -n "${CONANEXILES_INSTANCENAME}" ]; then
@@ -69,12 +69,12 @@ init_supervisor_conanexiles_cmd() {
 }
 
 setup_bashrc() {
-    cat >> /bash.bashrc <<EOF
+    cat >> /etc/bash.bashrc <<EOF
 
 
 $_bashrc_tag_start
-export wineprefix=/wine
-export winearch=win64
+export WINEPREFIX=/wine
+export WINEARCH=win64
 $_bashrc_tag_end
 EOF
 }
@@ -87,7 +87,7 @@ setup_server_config_first_time() {
     # config provided, don't override
     [ -d "${_config_folder_provided}" ] && [ ! -d "${_config_folder}" ] && \
 	mkdir -p "${_config_folder}" && \
-	(cp -rv "${_config_folder_provided}/*" "${_config_folder}" && \
+	(cp -av "${_config_folder_provided}/." "${_config_folder}/" && \
 	return 0 || return 1)
 
     # paste default config pvp
@@ -278,7 +278,7 @@ function override_config() {
             key="${BASH_REMATCH[3]}"
             value="${BASH_REMATCH[4]}"
 
-            echo -e "\n>> Trying to create config in file $filename:: [$section]: $key=$value"
+            echo "Applying config: $filename [$section] $key"
 
             # workaround for --set problem. Otherwise crudini will create multiple entries at container startup
             crudini --set --existing "${_config_folder}/${filename}" "${section}" "${key}" "${value}"
@@ -295,7 +295,7 @@ grep "${_bashrc_tag_start}" /etc/bash.bashrc > /dev/null
 [[ $? != 0 ]] && setup_bashrc
 
 # Initial Installation
-steamcmd_setup
+steamcmd_setup || exit 1
 
 setup_server_config_first_time
 
@@ -304,20 +304,16 @@ override_config
 # start Xvfb
 xvfb_display=0
 rm -rf /tmp/.X$xvfb_display-lock
-Xvfb :$xvfb_display -screen 0, 1024x768x24:32 -nolisten tcp &
+Xvfb :$xvfb_display -screen 0 1024x768x24 -nolisten tcp &
 export DISPLAY=:$xvfb_display
 
 echo -n "Using WINE: "
 wine --version
 
-# TODO: Move to Dockerfile
-mkdir -p /usr/share/wine/mono /usr/share/wine/gecko
-test -f /usr/share/wine/mono/wine-mono-5.1.1-x86.msi || wget -q http://dl.winehq.org/wine/wine-mono/5.1.1/wine-mono-5.1.1-x86.msi -O /usr/share/wine/mono/wine-mono-5.1.1-x86.msi
-test -f /usr/share/wine/gecko/wine-gecko-2.47.2-x86_64.msi || wget -q http://dl.winehq.org/wine/wine-gecko/2.47.2/wine-gecko-2.47.2-x86_64.msi -O /usr/share/wine/gecko/wine-gecko-2.47.2-x86_64.msi
-test -f /usr/share/wine/gecko/wine-gecko-2.47.2-x86.msi || wget -q http://dl.winehq.org/wine/wine-gecko/2.47.2/wine-gecko-2.47.2-x86.msi -O /usr/share/wine/gecko/wine-gecko-2.47.2-x86.msi
-
-wget http://crt.usertrust.com/USERTrustRSAAddTrustCA.crt -O /usr/local/share/ca-certificates/USERTrustRSAAddTrustCA.crt
-update-ca-certificates
+# Headless dedicated server does not need browser/Mono add-ons.
+export WINEPREFIX=/wine WINEARCH=win64 WINEDEBUG=-all
+export WINEDLLOVERRIDES="mscoree,mshtml="
+mkdir -p "$WINEPREFIX"
 
 # start supervisord
-"$@"
+exec "$@"

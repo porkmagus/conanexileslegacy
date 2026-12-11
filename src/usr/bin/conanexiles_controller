@@ -4,6 +4,9 @@ source /var/lib/conanexiles/redis_cmds.sh
 source /var/lib/conanexiles/notifier.sh
 
 APPID=443030
+LEGACY_BRANCH=conan-exiles-legacy
+LEGACY_EXE=/conanexiles/ConanSandbox/Binaries/Win64/ConanSandboxServer-Win64-Shipping.exe
+LEGACY_MARKER=/conanexiles/.legacy-build
 APPID_Mods=440900
 
 # In Seconds
@@ -15,25 +18,31 @@ MODS_INSTALL_SCRIPT="/tmp/mods-install.sh"
 MODS_MODLIST_FILE="/conanexiles/ConanSandbox/Mods/modlist.txt"
 
 
+parse_legacy_build() {
+    awk -F '"' -v branch="$LEGACY_BRANCH" '
+        $2 == "branches" { branches=1; next }
+        branches && $2 == branch { selected=1; next }
+        selected && $2 == "buildid" && $4 ~ /^[0-9]+$/ { print $4; exit }
+        selected && /^[[:space:]]*}/ { exit }
+    '
+}
+
 function get_available_build() {
-    # clear appcache (to avoid reading infos from cache)
-    rm -rf /root/Steam/appcache
-
-    # get available build id and return it
-    local _build_id=$(/steamcmd/steamcmd.sh +login anonymous +app_info_update 1 +app_info_print $APPID +quit | \
-                    grep -EA 1000 "^\s+\"branches\"$" | grep -EA 5 "^\s+\"public\"$" | \
-                    grep -m 1 -EB 10 "^\s+}" | grep -E "^\s+\"buildid\"\s+" | \
-                    tr '[:blank:]"' ' ' | awk '{print $2}')
-
-    echo "$_build_id"
+    local info
+    info=$(/steamcmd/steamcmd.sh +login anonymous +app_info_update 1 +app_info_print "$APPID" +quit) || return 1
+    printf '%s\n' "$info" | parse_legacy_build
 }
 
 function get_installed_build() {
-    # get currently installed build id and return it
-    local _build_id=$(cat /conanexiles/steamapps/appmanifest_$APPID.acf | \
-              grep -E "^\s+\"buildid\"" |  tr '[:blank:]"' ' ' | awk '{print $2}')
+    local manifest="/conanexiles/steamapps/appmanifest_$APPID.acf"
+    [[ -f "$manifest" ]] || return 1
+    awk -F '"' '$2 == "buildid" && $4 ~ /^[0-9]+$/ {print $4; exit}' "$manifest"
+}
 
-    echo "$_build_id"
+legacy_ready() {
+    local installed
+    installed=$(get_installed_build)
+    [[ -s "$LEGACY_EXE" && -n "$installed" && -f "$LEGACY_MARKER" && "$(cat "$LEGACY_MARKER")" == "$installed" ]]
 }
 
 check_server_running() {
@@ -45,37 +54,47 @@ check_server_running() {
 }
 
 function start_server() {
+    legacy_ready || { notifier_error 'Refusing to launch an unverified Legacy build'; return 1; }
     # check if server is already running to avoid running it more than one time
     if [[ $(check_server_running) == 0 ]];then
         notifier_warn "Tried to start server. Server is already running..."
         return
     else
         supervisorctl status conanexilesServer | grep RUNNING > /dev/null
-        [[ $? != 0 ]] && supervisorctl start conanexilesServer
+        [[ $? == 0 ]] || supervisorctl start conanexilesServer
     fi
 }
 
 function stop_server() {
-    # stop the server
-    supervisorctl status conanexilesServer | grep RUNNING > /dev/null
-    [[ $? == 0 ]] && supervisorctl stop conanexilesServer
-
-    # wait until the server process is gone
-    while ps axg | grep -F 'ConanSandboxServer' | grep -v -F 'grep' > /dev/null; do
-      notifier_error "Seems I can't stop the server. Help me!"
-      sleep 5
+    if supervisorctl status conanexilesServer | grep -Eq 'RUNNING|STARTING'; then
+        supervisorctl stop conanexilesServer || return 1
+    fi
+    local i
+    for ((i=0; i<30; i++)); do
+        [[ $(check_server_running) == 1 ]] && return 0
+        sleep 2
     done
+    notifier_error 'Server still running; refusing to update'
+    return 1
 }
 
 function update_server() {
-    # update server
-    supervisorctl status conanexilesUpdate | grep RUNNING > /dev/null
-    [[ $? != 0 ]] && supervisorctl start conanexilesUpdate
+    local expected installed
+    expected=$(get_available_build)
+    [[ "$expected" =~ ^[0-9]+$ ]] || { notifier_error 'Cannot resolve Legacy branch build ID'; return 1; }
+    rm -f "$LEGACY_MARKER"
+    /steamcmd/steamcmd.sh +runscript /install.txt || return 1
+    installed=$(get_installed_build)
+    if [[ "$installed" != "$expected" || ! -s "$LEGACY_EXE" ]]; then
+        notifier_error "Legacy verification failed: expected $expected, installed $installed"
+        return 1
+    fi
+    printf '%s\n' "$installed" > "$LEGACY_MARKER"
 }
 
 function backup_server() {
     # backup the server db and config
-    if [ -z $CONANEXILES_INSTANCENAME ]
+    if [ -n "${CONANEXILES_INSTANCENAME:-}" ]
     then
         local _src="/conanexiles/ConanSandbox/${CONANEXILES_INSTANCENAME}"
         local _dst="/conanexiles/ConanSandbox/${CONANEXILES_INSTANCENAME}.build-$(get_installed_build).backup"
@@ -84,27 +103,26 @@ function backup_server() {
         local _dst="/conanexiles/ConanSandbox/Saved.build-$(get_installed_build).backup"
     fi
 
-    # remove backup dir if already exists (should never happen)
-    if [ -d "$_dst" ]; then
-        rm -rf "$_dst"
-        notifier_info "Removed existing build backup in $_dst"
-    fi
-
+    # Never replace an earlier backup or copy a parent into itself.
+    [[ -d "$_src" ]] || return 0
+    _dst=$(mktemp -d "${_dst}.XXXXXXXX") || return 1
     # backup current build db and config
     if [ -d "$_src" ]; then
-        cp -a "$_src" "$_dst"
+        cp -a "$_src/." "$_dst/"
 
         # Was backup successfull ?
         if [ $? -eq 0 ]; then
             notifier_info "Backed up current build db and configs to $_dst"
         else
             notifier_warn "Failed to backup current build db and configs to $_dst."
+            return 1
         fi
     fi
 }
 
 start_shutdown_timer() {
     _t_val="$1"
+    [[ "$_t_val" =~ ^[0-9]+$ ]] || _t_val=15
     _i=0
 
     while true; do
@@ -126,121 +144,56 @@ start_shutdown_timer() {
 }
 
 function do_update() {
-    # This function take either 0 for update with sleep, or 1 for update without sleep and backup
-    # logic: stop, backup, update, update mods and start again the server
-
     redis_cmd_proxy redis_set_update_running_start
-
-    if [[ $1 == 1 ]];then
-        update_server
-    else
-        # Feature Issue #36
+    if [[ $1 != 1 ]]; then
         [[ -z "${CONANEXILES_UPDATE_SHUTDOWN_TIMER}" ]] && CONANEXILES_UPDATE_SHUTDOWN_TIMER=15
         start_shutdown_timer "${CONANEXILES_UPDATE_SHUTDOWN_TIMER}"
-        stop_server
-        # Give other instances time to shutdown
-        sleep $SHUTDOWN_TIME_MULTI_NODE
-        backup_server
-        update_server
+        stop_server || return 1
+        sleep "$SHUTDOWN_TIME_MULTI_NODE"
     fi
-
-    # wait till update is finished
-    while $(supervisorctl status conanexilesUpdate | grep RUNNING > /dev/null); do
-        sleep 1
-    done
-
-    # check if server is up to date
-    local _ab=$(get_available_build)
-    local _ib=$(get_installed_build)
-
-    if [[ $_ab != "$_ib" ]];then
-        echo "Warning: Update seems to have failed. Installed build ($_ib) does not match available build ($_ab)."
-    else
-        echo "Info: Updated to build ($_ib) successfully."
-    fi
-
-    install_mods
-
-    # Notify other server that update has been finished
+    backup_server || return 1
+    update_server || return 1
+    install_mods || return 1
     redis_cmd_proxy redis_set_update_running_stop
-
     start_server
 }
 
-generate_modscript() {
-    # This Function generates the script, which will be executed to install the mods
-    # NOTE: file /conanexiles/ConanSandbox/Mods/mods.txt for modids
-    # Param 1: array of modIDs
-
-    modids=("$@")
-
-    echo """
-@sSteamCmdForcePlatformType windows
-login anonymous
-force_install_dir /conanexiles
-""" > $MODS_INSTALL_SCRIPT
-
-    for modid in "${modids[@]}" 
-    do
-        # skip any comment lines
-        [[ "$modid" =~ ^#.*$ ]] && continue
-
-        # remove any suffix, i.e 12345678 # My Mod Bla => modid: 12345678
-        modid=$(echo $modid | cut -f 1 -d ' ')
-
-        echo "workshop_download_item $APPID_Mods $modid" >> $MODS_INSTALL_SCRIPT
-    done
-
-    echo "quit" >> $MODS_INSTALL_SCRIPT
-}
-
 install_mods() {
-    #  Skip if not mods are set
-    if [ -z $CONANEXILES_MODS ]
-    then
-        notifier_info "Skipping Mods Installation. No Mods are specified via CONANEXILES_MODS"
-        return 
+    local modid filename tmp dir itemdir
+    local -a modids
+    if [[ -z "${CONANEXILES_MODS:-}" ]]; then
+        notifier_info 'No managed mods requested; preserving any existing modlist.'
+        return 0
     fi
-
-    # Read modids from env
     IFS=',' read -r -a modids <<< "$CONANEXILES_MODS"
-
-    # Create the install script for installation
-    generate_modscript "${modids[@]}"
-
-    notifier_info "Installing Mods"
-    /steamcmd/steamcmd.sh +runscript $MODS_INSTALL_SCRIPT
-
-    # Create Modlist dir if not present
-    local _dir="$(dirname ${MODS_MODLIST_FILE})"
-    [ -d $_dir ] || mkdir -p $_dir
-
-    # Clean modlist to not have multiple entries
-    echo > $MODS_MODLIST_FILE
-
-    IFS=$'\n'
-
-    for modid in "${modids[@]}"
-    do
-
-        notifier_info "Got mod with id $modid"
-
-        if [ -d /conanexiles/steamapps/workshop/content/$APPID_Mods/$modid ] 
-        then
-            for filename in $(cd /conanexiles/steamapps/workshop/content/$APPID_Mods/$modid && find -name "*.pak")
-            do
-
-                filename="$(basename "$filename")"
-
-                notifier_info "Enabling Mod $modid. Adding pak-file for mod: '$filename'"
-                # We need the Wine Path
-                echo "Z:/conanexiles/steamapps/workshop/content/$APPID_Mods/$modid/$filename" >> $MODS_MODLIST_FILE
-
-            done
+    for modid in "${modids[@]}"; do
+        [[ "$modid" =~ ^[0-9]+$ ]] || { notifier_error "Invalid Workshop ID: $modid"; return 1; }
+    done
+    {
+        printf '%s\n' '@ShutdownOnFailedCommand 1' '@NoPromptForPassword 1' '@sSteamCmdForcePlatformType windows' 'force_install_dir /conanexiles' 'login anonymous'
+        for modid in "${modids[@]}"; do
+            printf 'workshop_download_item %s %s validate\n' "$APPID_Mods" "$modid"
+        done
+        printf '%s\n' quit
+    } > "$MODS_INSTALL_SCRIPT"
+    /steamcmd/steamcmd.sh +runscript "$MODS_INSTALL_SCRIPT" || return 1
+    dir=$(dirname "$MODS_MODLIST_FILE")
+    mkdir -p "$dir" || return 1
+    tmp=$(mktemp "$dir/.modlist.XXXXXX") || return 1
+    for modid in "${modids[@]}"; do
+        itemdir="/conanexiles/steamapps/workshop/content/$APPID_Mods/$modid"
+        local found=0
+        while IFS= read -r -d '' filename; do
+            printf 'Z:%s\n' "$filename" >> "$tmp"
+            found=1
+        done < <(find "$itemdir" -type f -iname '*.pak' -print0 | sort -z)
+        if [[ "$found" != 1 ]]; then
+            notifier_error "No pak found for Workshop ID $modid; retaining previous modlist"
+            rm -f "$tmp"
+            return 1
         fi
     done
-
-    unset IFS
+    mv -f "$tmp" "$MODS_MODLIST_FILE"
 }
 
 update_check() {
@@ -250,7 +203,7 @@ update_check() {
 
     ab=$(get_available_build)
     # If we fail to retrieve the buildid return
-    if [ -z $ab ]
+    if [ -z "$ab" ]
     then
         notifier_error "Failed to retrieve buildID from Steam. Aborting update_check" 
         return 1
@@ -267,32 +220,27 @@ update_check() {
 
 
 start_master_loop() {
-
-    notifier_info "Mode: Master - Instance: $(hostname)"
-
-    # Inital Installation
-    if [ ! -f "/conanexiles/ConanSandboxServer.exe" ] || [ ! -f "/conanexiles/ConanSandbox/Saved/sqlite3.exe" ]
-    then
-        notifier_warn "No binaries found. Doing a fresh installation"
-        # Run update without shutdown timer
-        do_update 1
-        notifier_debug "Initial installation finished."
-    else
-        # Do initial update if new version available
-        # If there is no update, try to update mods separatly
-        (update_check && do_update 1) || install_mods
-    fi
-
+    notifier_info "Mode: Master - Legacy UE4"
+    # Do not start until the dedicated server branch and mods have been prepared.
     while true; do
-        # Update with shutdown timer
-        update_check && do_update 0
-
-        # If the Server crashes we are restarting it 
-        # NOTE: We are not using supervisord to handle the restart
-        [[ $(check_server_running) == 1 ]] && \
-                start_server
-
+        if ! legacy_ready || update_check; then
+            do_update 1 && break
+        elif install_mods; then
+            start_server && break
+        fi
         sleep 60
+    done
+    while true; do
+        if update_check; then
+            if ! do_update 0; then
+                # Retry only when stopped; never update a running server.
+                until stop_server && do_update 1; do sleep 60; done
+            fi
+        fi
+        if [[ $(check_server_running) == 1 ]]; then
+            start_server
+        fi
+        sleep "${CONANEXILES_UPDATE_CHECK_INTERVAL:-300}"
     done
 }
 
@@ -314,6 +262,8 @@ start_slave_loop() {
         sleep 10
     done
 }
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return 0; fi
 
 # notifier_info "Global Master Server Instance: `get_master_server_instance`"
 

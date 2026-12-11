@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 
-import valve.rcon
+from rcon.source import Client
 import os
 import sys
 from argparse import ArgumentParser
@@ -34,12 +34,11 @@ class Rconcli:
 
     @pwd.setter
     def pwd(self, value):
-        self._pwed = value
+        self._pwd = value
 
     def _execute(self, cmd):
-        with valve.rcon.RCON((self._host, self._port), self._pwd) as rcon:
-            response = rcon.execute(cmd)
-            print(response.text)
+        with Client(self._host, self._port, passwd=self._pwd, timeout=10) as rcon:
+            print(rcon.run(*cmd.split(' ')))
 
 
 class Broadcast(Rconcli):
