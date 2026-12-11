@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/porkmagus/conanexileslegacy/actions/workflows/ci.yml"><img src="https://github.com/porkmagus/conanexileslegacy/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
   <a href="https://github.com/porkmagus/conanexileslegacy/pkgs/container/conanexileslegacy"><img src="https://img.shields.io/badge/image-ghcr.io%2Fporkmagus%2Fconanexileslegacy%3Alatest-C98A3C?logo=docker&logoColor=white" alt="Container image: ghcr.io/porkmagus/conanexileslegacy:latest"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/published-1.0.0--rc.1-C98A3C" alt="Published image: 1.0.0-rc.1"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/published-1.0.0-C98A3C" alt="Published image: 1.0.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-E7DCC7" alt="License: MIT"></a>
   <a href="#requirements"><img src="https://img.shields.io/badge/platform-linux%2Famd64-2A3038" alt="Platform: linux/amd64"></a>
   <a href="https://github.com/porkmagus/conanexileslegacy/issues"><img src="https://img.shields.io/badge/support-issues-E7DCC7" alt="Support: GitHub issues"></a>
@@ -36,12 +36,11 @@
 > Legacy branch is unavailable rather than quietly installing Enhanced.
 
 > [!NOTE]
-> **Release status.** `ghcr.io/porkmagus/conanexileslegacy:latest` points at the
-> published `1.0.0-rc.1` image, the build exercised against the real Legacy depot
-> on a native AMD64 host. `main` carries the v1.1 runtime; features marked
-> **v1.1** ship in the next candidate image. There is no GitHub Release or git tag
-> yet — the registry is the source of truth. Details:
-> [release checklist](docs/release-checklist.md).
+> **Release status.** `ghcr.io/porkmagus/conanexileslegacy:latest` and `:1.0.0`
+> point at the same tested digest (`1.0.0-rc.1` was promoted byte-for-byte). `main`
+> carries the v1.1 runtime; features marked **v1.1** ship in the next candidate
+> image. There is no GitHub Release or git tag yet — the registry is the source of
+> truth. Details: [release checklist](docs/release-checklist.md).
 
 ## Start here
 
@@ -369,13 +368,14 @@ Development evidence and the v1.1 design contract live under
 
 ## Project
 
-**Status: v1.1 in review.** The v1.0 runtime is published as `1.0.0-rc.1` and was
-exercised against the real Legacy depot on a native AMD64 host: install,
-configuration, Workshop, restart, crash recovery, save-on-stop and backup/restore.
-Three v1.0 acceptance items remain open and are not code claims: completing
-character creation and a reconnect after restart, a modded client joining, and a
-public server-browser listing. The v1.1 runtime adds collection resolution,
-maintenance planning and notifications, with its own gates in the
+**Status: v1.1 in review.** The v1.0 runtime is published as `1.0.0` (promoted
+byte-for-byte from `1.0.0-rc.1`) and was exercised against the real Legacy depot
+on a native AMD64 host: install, configuration, Workshop, restart, crash
+recovery, save-on-stop and backup/restore. Three v1.0 acceptance items remain
+open and are not code claims: completing character creation and a reconnect after
+restart, a modded client joining, and a public server-browser listing. The v1.1
+runtime adds collection resolution, maintenance planning and notifications, with
+its own gates in the
 [release checklist](docs/release-checklist.md#v11-gates). No gate is silently
 promoted to passed.
 

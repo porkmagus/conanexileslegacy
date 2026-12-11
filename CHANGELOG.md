@@ -10,9 +10,9 @@ milestone: Workshop collections, mod diagnostics, one maintenance scheduler,
 optional Discord notifications, and a redesigned landing page. The v1.0 runtime
 is unchanged in behaviour when none of the new options are set.
 
-Nothing here is published yet: the only image tag in the registry is
-`1.0.0-rc.1`, with no `latest` and no GitHub Release. Publishing the candidate
-and promoting it are owner-controlled steps in the
+Nothing here is published yet: the registry carries `latest`, `1.0.0` and
+`1.0.0-rc.1`, all the same digest, and none of them contains this v1.1 runtime.
+Publishing the candidate and promoting it are owner-controlled steps in the
 [release runbook](docs/release-runbook.md).
 
 ### Added
@@ -106,12 +106,15 @@ and promoting it are owner-controlled steps in the
 - Discord is the only notification transport. There is no bot and no inbound
   command surface.
 - The README describes the features on `main`; the published image is still
-  `1.0.0-rc.1` until the owner publishes and promotes `1.1.0-rc.1`.
+  `1.0.0` until the owner publishes and promotes `1.1.0-rc.1`.
 
-## 1.0.0-rc.1 — 2026-12-11
+## 1.0.0 — 2026-12-11
 
-First candidate image, published to GHCR as `1.0.0-rc.1` only (no `latest`, no
-GitHub Release). The notes below describe the 1.0 runtime.
+First stable image, promoted byte-for-byte from `1.0.0-rc.1`. `latest`, `1.0.0`
+and `1.0.0-rc.1` resolve to the same digest
+(`sha256:026512653b34bf07b99a21147756e116df00659ffb0ff78670270d58061658c3`). No
+GitHub Release or git tag was created yet. The notes below describe the 1.0
+runtime.
 
 Release candidate on `main` (the branch was renamed from `master` and the project
 left its upstream fork on 2026-12-11). Acceptance gates G1–G3 and G5–G9 were
