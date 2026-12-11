@@ -1,0 +1,16 @@
+# Local build overlay — development, and the supported route until the GHCR
+# image is published.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+#
+# It reuses everything in docker-compose.yml (env file, ports, volumes, limits)
+# and only replaces the image with a local build.
+services:
+  conan:
+    image: conanexileslegacy:local
+    build:
+      context: ./src
+      args:
+        VERSION: "${CONAND_VERSION:-1.0.0-dev}"
+        REVISION: "${CONAND_REVISION:-local}"
+        CREATED: "${CONAND_CREATED:-unknown}"

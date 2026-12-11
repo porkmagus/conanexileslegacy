@@ -112,6 +112,13 @@ def test_mod_ids_preserve_declared_order():
     assert selection.ids == (333, 111, 222)
 
 
+def test_pinger_port_is_derived_and_validated():
+    assert load_settings(env(GAME_PORT="7800")).pinger_port == 7801
+    assert load_settings(env(GAME_PORT="7800", PINGER_PORT="7801")).pinger_port == 7801
+    with pytest.raises(ConfigError, match=r"PINGER_PORT must be GAME_PORT\+1"):
+        load_settings(env(GAME_PORT="7800", PINGER_PORT="7778"))
+
+
 def test_ports_must_not_collide_with_the_pinger():
     with pytest.raises(ConfigError, match="pinger"):
         load_settings(env(GAME_PORT="7800", QUERY_PORT="7801"))

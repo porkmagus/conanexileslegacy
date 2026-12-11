@@ -13,7 +13,7 @@ value you did not ask for.
    means "leave the existing setting alone". A variable that is *present and
    empty* means "set it to empty". The difference matters most for `MOD_IDS`.
 2. **The INI files belong to the operator.** Only the specific key a variable
-   maps to is rewritten. Comments, ordering, unknown sections and keys this fork
+   maps to is rewritten. Comments, ordering, unknown sections and keys this project
    knows nothing about survive byte for byte.
 
 Precedence, highest first:
@@ -25,7 +25,7 @@ Precedence, highest first:
 
 A fresh install additionally gets a minimal `ServerSettings.ini` with
 `AdminPassword` and `PVPEnabled` only. The game fills in every other key with
-its own defaults, so this fork cannot pin you to a stale snapshot of somebody
+its own defaults, so this project cannot pin you to a stale snapshot of somebody
 else's gameplay values.
 
 ## Container variables
@@ -38,6 +38,7 @@ else's gameplay values.
 | `MAX_PLAYERS` | `20` | 1–200 | Player cap. Applied as `-MaxPlayers=` on the launch command; the `Engine.ini` key alone is ignored by this build (verified live) |
 | `SERVER_REGION` | *(unset)* | 0–5 | Server-browser filter: 0 Europe, 1 North America, 2 Asia, 3 Australia, 4 South America, 5 Japan |
 | `GAME_PORT` | `7777` | 1–65534 | Game UDP port; `GAME_PORT+1` is the pinger |
+| `PINGER_PORT` | `GAME_PORT+1` | must equal `GAME_PORT+1` | Deployment guard: lets the runtime reject a published mapping that would black-hole server-list pings |
 | `QUERY_PORT` | `27015` | 1–65535 | A2S/UDP query port; must differ from the game port and its neighbour |
 | `PVP_ENABLED` | *(unset)* | boolean | PvP on/off |
 | `DROP_ON_DEATH` | *(unset)* | boolean | Drops equipped items on death (`DropEquipmentOnDeath`) |
@@ -110,6 +111,7 @@ re-confirmed against a real Legacy server during acceptance (G3).
 | `CRAFTING_MULTIPLIER` | `ServerSettings.ini` | `ServerSettings` | `CraftingCostMultiplier` | `%.6f` |
 | `MAX_PLAYERS` | `Engine.ini` + launch switch | `/Script/Engine.GameSession` | `MaxPlayers` / `-MaxPlayers=` | integer (**live**: the switch is authoritative) |
 | `GAME_PORT` | `Engine.ini` | `URL` | `Port` | integer |
+| `PINGER_PORT` | *(none)* | — | — | deployment-only; the game always binds `GAME_PORT+1` |
 | `QUERY_PORT` | `Engine.ini` | `OnlineSubsystemSteam` | `ServerQueryPort` | integer (**live**: SourceServerQueries bound the port) |
 | `RCON_ENABLED` | `Game.ini` | `RconPlugin` | `RconEnabled` | `1`/`0` |
 | `RCON_PASSWORD` | `Game.ini` | `RconPlugin` | `RconPassword` | string |

@@ -50,7 +50,7 @@ the usual culprits. SteamCMD has no offline mode.
 ### `branch 'conan-exiles-legacy' is not present`
 
 Steam no longer lists the legacy branch for app 443030, or the app id changed.
-This fork will never fall back to the public (Enhanced) branch: the build would
+This project will never fall back to the public (Enhanced) branch: the build would
 be incompatible with Legacy clients and clients would fail to connect with a
 version mismatch. Investigate before changing anything.
 

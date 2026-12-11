@@ -1,0 +1,65 @@
+name: Install or connection help
+description: The server will not start, or a Legacy client cannot join.
+title: "[install] "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Most install problems are one of: a missing `ADMIN_PASSWORD`, a blocked
+        UDP port, or a client that is not the Legacy build. The troubleshooting
+        guide covers each: https://github.com/porkmagus/conanexileslegacy/blob/main/docs/troubleshooting.md
+
+        Remove passwords from anything you paste.
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Where are you stuck?
+      options:
+        - The container exits during startup
+        - It stays in "installing"
+        - It stays in "starting" and never becomes ready
+        - It is ready but my client cannot find or join it
+        - The mods do not load
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Runtime state
+      description: Output of `docker compose exec conan conand status --json`.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Last 100 log lines
+      description: From `docker compose logs --tail 100 conan`, with secrets removed.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: ports
+    attributes:
+      label: Ports
+      description: Which UDP ports are published and open on the host firewall?
+      placeholder: "7777, 7778, 27015 — forwarded on the router, host firewall allows them"
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: Client build
+      description: Which client are you connecting with? Enhanced clients cannot join a Legacy server.
+      placeholder: "Legacy (UE4) client, direct connect to 203.0.113.10:7777"
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Host
+      placeholder: "Ubuntu 24.04, AMD64, Docker 29.x"
+    validations:
+      required: true

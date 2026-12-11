@@ -56,6 +56,7 @@ class Settings:
     server_region: int | None = None
     # networking
     game_port: int = 7777
+    pinger_port: int = 7778
     query_port: int = 27015
     # gameplay
     pvp_enabled: bool | None = None
@@ -253,6 +254,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     settings.server_region = reader.optional_integer("SERVER_REGION", 0, 5)
 
     settings.game_port = reader.integer("GAME_PORT", 7777, 1, 65534)
+    settings.pinger_port = reader.integer("PINGER_PORT", settings.game_port + 1, 1, 65535)
     settings.query_port = reader.integer("QUERY_PORT", 27015, 1, 65535)
 
     settings.pvp_enabled = reader.optional_flag("PVP_ENABLED")
@@ -342,6 +344,11 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         if settings.rcon_port in (settings.game_port, settings.query_port):
             reader.errors.append("RCON_PORT must differ from GAME_PORT and QUERY_PORT")
 
+    if settings.pinger_port != settings.game_port + 1:
+        reader.errors.append(
+            f"PINGER_PORT must be GAME_PORT+1 ({settings.game_port + 1}): the server binds that "
+            "port itself, so a mismatched published mapping would black-hole server-list pings"
+        )
     if settings.query_port == settings.game_port:
         reader.errors.append("QUERY_PORT must differ from GAME_PORT")
     if settings.query_port == settings.game_port + 1:

@@ -4,13 +4,21 @@
 # Ubuntu 24.04 ships Wine 9.x, which is what this fork has been validated on.
 FROM ubuntu:24.04
 
-LABEL org.opencontainers.image.title="Conan Exiles Legacy Dedicated Server" \
-      org.opencontainers.image.description="Legacy (UE4) Conan Exiles dedicated server under Wine, with a single-owner lifecycle, world backups and Workshop mod generations." \
+ARG VERSION=1.0.0
+ARG REVISION=unknown
+ARG CREATED=unknown
+
+LABEL org.opencontainers.image.title="Conan Exiles Legacy — Dedicated Server for Docker" \
+      org.opencontainers.image.description="Legacy (UE4) Conan Exiles dedicated server under Wine: verified Legacy installs, atomic Workshop mods, WAL-safe backups and a real A2S health check." \
       org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.source="https://github.com/porkmagus/docker-conanexileslegacy" \
-      org.opencontainers.image.url="https://github.com/porkmagus/docker-conanexileslegacy" \
+      org.opencontainers.image.source="https://github.com/porkmagus/conanexileslegacy" \
+      org.opencontainers.image.url="https://github.com/porkmagus/conanexileslegacy" \
+      org.opencontainers.image.documentation="https://github.com/porkmagus/conanexileslegacy#readme" \
       org.opencontainers.image.base.name="docker.io/library/ubuntu:24.04" \
-      org.opencontainers.image.vendor="Cooked Ham LLC"
+      org.opencontainers.image.vendor="Porkmagus" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.created="${CREATED}"
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG STEAMCMD_URL=https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz

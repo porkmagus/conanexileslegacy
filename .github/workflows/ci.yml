@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master, "feat/**", "fix/**"]
+    branches: [main, "feat/**", "fix/**"]
   pull_request:
   workflow_dispatch:
 
@@ -29,7 +29,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install linters
-        run: python -m pip install --disable-pip-version-check ruff
+        run: python -m pip install --disable-pip-version-check ruff pyyaml
 
       - name: Ruff
         run: ruff check src tests
@@ -43,7 +43,7 @@ jobs:
           while IFS= read -r script; do
             bash -n "$script"
             echo "ok $script"
-          done < <(find src tests -name '*.sh' -type f | sort)
+          done < <(find src tests tools -name '*.sh' -type f | sort)
 
       - name: ShellCheck
         run: |
@@ -52,23 +52,16 @@ jobs:
           sudo apt-get install -y -qq shellcheck
           while IFS= read -r script; do
             shellcheck --severity=warning "$script"
-          done < <(find src tests -name '*.sh' -type f | sort)
+          done < <(find src tests tools -name '*.sh' -type f | sort)
 
       - name: Compose files are valid
-        run: |
-          set -euo pipefail
-          cp .env.example .env
-          docker compose config --quiet
-          for dir in examples/bind-mount examples/modded examples/multi-instance examples/portainer; do
-            (
-              cd "$dir"
-              cp ../../.env.example .env
-              file="docker-compose.yml"
-              [[ -f "$file" ]] || file="stack.yml"
-              docker compose -f "$file" config --quiet
-              rm -f .env
-            )
-          done
+        run: ./tools/check_compose.sh
+
+      - name: Documentation links, identity and Portainer embed
+        run: python3 tools/check_docs.py
+
+      - name: Workflow structure
+        run: python3 tools/check_workflows.py
 
       - name: No secrets or build output committed
         run: |
@@ -168,6 +161,20 @@ jobs:
         with:
           sarif_file: trivy-results.sarif
 
+  release-logic:
+    name: Release promotion dry run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # Deliberately no setup-buildx-action: its container driver runs
+      # `imagetools` inside a container, where 127.0.0.1 is not the host and the
+      # local registry would be unreachable. The runner's default docker driver
+      # talks to the registry directly, exactly like a workstation.
+      - name: Promotion mechanics against a local registry
+        run: ./tools/release-dry-run.sh
+
   compose-smoke:
     name: Entrypoint and compose smoke test
     runs-on: ubuntu-24.04
@@ -187,7 +194,8 @@ jobs:
           cp .env.example .env
           echo "ADMIN_PASSWORD=" > .env
           set +e
-          docker compose run --rm --no-deps conan config > run.log 2>&1
+          docker compose -f docker-compose.yml -f docker-compose.build.yml \
+            run --rm --no-deps conan config > run.log 2>&1
           status=$?
           set -e
           cat run.log
@@ -196,17 +204,20 @@ jobs:
             exit 1
           fi
           grep -q "ADMIN_PASSWORD is required" run.log
-          docker compose down -v
+          docker compose -f docker-compose.yml -f docker-compose.build.yml down -v
 
       - name: Compose creates the volumes and applies config as a non-root user
         run: |
           set -euo pipefail
           cp .env.example .env
           sed -i 's/^ADMIN_PASSWORD=.*/ADMIN_PASSWORD=ci-password-1/' .env
-          docker compose run --rm --no-deps conan config
-          owner="$(docker compose run --rm --no-deps --entrypoint stat conan \
+          docker compose -f docker-compose.yml -f docker-compose.build.yml \
+            run --rm --no-deps conan config
+          owner="$(docker compose -f docker-compose.yml -f docker-compose.build.yml \
+            run --rm --no-deps --entrypoint stat conan \
               -c '%u:%g' /conanexiles/ConanSandbox/Saved/Config/WindowsServer/ServerSettings.ini)"
           echo "owner=$owner"
           [[ "$owner" == "1000:1000" ]]
-          docker compose run --rm --no-deps conan status --no-query || true
-          docker compose down -v
+          docker compose -f docker-compose.yml -f docker-compose.build.yml \
+            run --rm --no-deps conan status --no-query || true
+          docker compose -f docker-compose.yml -f docker-compose.build.yml down -v

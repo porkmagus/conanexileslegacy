@@ -1,15 +1,18 @@
-# Bind-mount example: game files visible on the host.
+# Bind mounts — the game files and world are visible on the host.
 #
-# Set PUID/PGID in .env to the host user that should own ./data, ./wine and
-# ./backups. The entrypoint adopts ownership on first start and then leaves the
-# files alone. Do not chmod 777 anything to "make it work" — fix the ids.
+#   cp ../../.env.example .env    # set ADMIN_PASSWORD, PUID, PGID
+#   docker compose up -d
+#
+# Before the image is published, append the repository's build overlay:
+#   docker compose -f docker-compose.yml -f ../../docker-compose.build.yml up -d --build
+#
+# PUID/PGID must match the user that should own ./data, ./wine and ./backups.
+# The entrypoint adopts ownership once; do not chmod 777 to "fix" permissions.
 name: conanexileslegacy-bind
 
 services:
   conan:
-    image: conanexileslegacy:local
-    build:
-      context: ../../src
+    image: ghcr.io/porkmagus/conanexileslegacy:latest
     platform: linux/amd64
     init: true
     restart: unless-stopped

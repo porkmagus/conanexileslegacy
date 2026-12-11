@@ -1,17 +1,29 @@
 # Changelog
 
-All notable changes to this fork are documented here. Format loosely follows
+All notable changes to this project are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer.
 
 ## Unreleased — 1.0.0
 
-Release candidate, merged to `master`. Acceptance gates G1–G3 and G5–G9 were
-verified against the real Legacy depot (build `24269196`) on a native AMD64 host;
-G4 (public server-browser listing) is waived pending forwarded UDP ports. The
-image is **not** published and carries no tag.
+Release candidate on `main` (the branch was renamed from `master` and the project
+left its upstream fork on 2026-12-11). Acceptance gates G1–G3 and G5–G9 were
+verified against the real Legacy depot (build `24269196`) on a native AMD64 host.
+G2's character-creation/reconnect step, G5's modded client join and G4's public
+listing are still open; G4 was waived for the merge only. The image is **not**
+published and carries no tag. See `docs/release-checklist.md`.
 
 ### Added
 
+- Prebuilt-first deployment: `docker-compose.yml` pulls the published image and
+  `docker-compose.build.yml` is the build overlay; a paste-ready Portainer stack
+  with no `env_file` and a hard failure when `ADMIN_PASSWORD` is missing.
+- `PINGER_PORT` validation: the runtime refuses to start unless it equals
+  `GAME_PORT+1`, so a custom game port cannot silently black-hole pings.
+- `tools/check_compose.sh`, `tools/check_docs.py`, `tools/check_workflows.py` and
+  `tools/release-dry-run.sh`: deployment, documentation, workflow and
+  release-promotion checks that run in CI.
+- Issue templates (bug, install help, feature), a release-notes template and a
+  release runbook.
 - Single lifecycle owner (`conand`) replacing supervisor + Redis: state machine,
   process supervision, bounded shutdown escalation, crash backoff and crash-loop
   protection.
@@ -68,6 +80,15 @@ image is **not** published and carries no tag.
 - x11vnc and the passwordless VNC endpoint.
 - `CONANEXILES_PORT` / `CONANEXILES_QUERYPORT` / `CONANEXILES_CMDSWITCHES`
   (replaced by validated settings).
+
+### Changed
+
+- Repository, branch, image and OCI labels moved to `porkmagus/conanexileslegacy`
+  on `main`. Historical evidence keeps the old names and says so.
+- Release automation split into `Release candidate` (build once, record digest)
+  and `Promote release` (retag that digest, optionally `latest`). The old workflow
+  rebuilt before promoting, so `latest` could point at an untested image.
+- Workflow inputs are passed through `env:` rather than interpolated into shell.
 
 ### Fixed
 

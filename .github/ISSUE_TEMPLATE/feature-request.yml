@@ -1,0 +1,39 @@
+name: Feature request
+description: Suggest a change to the container, docs or tooling.
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This project is deliberately small: one container, one runtime, no web
+        panel and no extra services. Proposals that add an always-on service or a
+        second source of truth are unlikely to be accepted, however good the
+        intent.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you unable to do today, and what does it cost you?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like instead
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+      description: Including doing nothing, or changing only the documentation.
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope check
+      options:
+        - label: This works for the Legacy (UE4) server, not only for Enhanced.
+          required: true
+        - label: This does not require a mandatory external service.
+          required: true

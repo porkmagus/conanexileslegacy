@@ -1,0 +1,25 @@
+# Categories for GitHub's automatically generated release notes.
+# A hand-written release still uses docs/release-notes-template.md; this only
+# keeps the fallback tidy if someone clicks "Generate release notes".
+changelog:
+  exclude:
+    labels:
+      - skip-changelog
+  categories:
+    - title: Runtime and reliability
+      labels:
+        - runtime
+        - bug
+    - title: Deployment
+      labels:
+        - docker
+        - compose
+        - portainer
+        - deployment
+    - title: Documentation
+      labels:
+        - documentation
+        - docs
+    - title: Other changes
+      labels:
+        - "*"
