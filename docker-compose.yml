@@ -1,29 +1,46 @@
-# Build and run this fork from the repository (Docker Compose v2).
+# Local build + run (Docker Compose v2, Linux AMD64).
+#
+#   cp .env.example .env      # set ADMIN_PASSWORD
+#   docker compose up -d --build
+#
+# For the pre-built image see examples/portainer/stack.yml (image not published
+# yet — read that file before using it).
+name: conanexileslegacy
+
 services:
   conan:
     image: conanexileslegacy:local
-    build: ./src
+    build:
+      context: ./src
     platform: linux/amd64
     init: true
     restart: unless-stopped
+    # The runtime asks the game to stop (SIGINT), waits, then escalates.
     stop_grace_period: 180s
-    environment:
-      CONANEXILES_SERVER_TYPE: pve
-      CONANEXILES_Engine_OnlineSubSystemSteam_ServerName: "${SERVER_NAME:-Conan Exiles Legacy}"
-      CONANEXILES_Engine_OnlineSubSystemSteam_ServerPassword: "${SERVER_PASSWORD:-}"
-      CONANEXILES_ServerSettings_ServerSettings_AdminPassword: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in the stack environment}"
-      CONANEXILES_Engine_/Script/Engine.GameSession_MaxPlayers: "${MAX_PLAYERS:-20}"
-      CONANEXILES_Game_RconPlugin_RconEnabled: "0"
-      CONANEXILES_PORT: "-Port=7777"
-      CONANEXILES_QUERYPORT: "-QueryPort=27015"
-      CONANEXILES_MODS: "${MOD_IDS:-}"
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - .env
     ports:
-      - "7777:7777/udp"
-      - "7778:7778/udp"
-      - "27015:27015/udp"
+      - "${GAME_PORT:-7777}:${GAME_PORT:-7777}/udp"
+      # The game reserves game-port + 1 for the server-list pinger. If you change
+      # GAME_PORT you must change PINGER_PORT to match (game port + 1).
+      - "${PINGER_PORT:-7778}:${PINGER_PORT:-7778}/udp"
+      - "${QUERY_PORT:-27015}:${QUERY_PORT:-27015}/udp"
+      # RCON stays private: uncomment only together with a strong password and a
+      # firewall rule or SSH tunnel.
+      # - "${RCON_PORT:-25575}:${RCON_PORT:-25575}/tcp"
     volumes:
       - legacy_data:/conanexiles
       - legacy_wine:/wine
+      - legacy_backups:/backups
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 volumes:
   legacy_data:
   legacy_wine:
+  legacy_backups:

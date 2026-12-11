@@ -1,0 +1,66 @@
+# Two independent servers on one host.
+#
+# Each service has its own volumes and its own published ports. They share this
+# compose project and the ADMIN_PASSWORD from .env; give each one its own name
+# and port block. Game ports must be at least 2 apart because the game reserves
+# game-port + 1 for the server-list pinger.
+name: conanexileslegacy-two
+
+services:
+  server-a:
+    image: conanexileslegacy:local
+    build:
+      context: ../../src
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 180s
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - .env
+    environment:
+      SERVER_NAME: "Legacy A"
+      GAME_PORT: "7777"
+      QUERY_PORT: "27015"
+    ports:
+      - "7777:7777/udp"
+      - "7778:7778/udp"
+      - "27015:27015/udp"
+    volumes:
+      - server_a_data:/conanexiles
+      - server_a_wine:/wine
+      - server_a_backups:/backups
+
+  server-b:
+    image: conanexileslegacy:local
+    build:
+      context: ../../src
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 180s
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - .env
+    environment:
+      SERVER_NAME: "Legacy B"
+      GAME_PORT: "7800"
+      QUERY_PORT: "27016"
+    ports:
+      - "7800:7800/udp"
+      - "7801:7801/udp"
+      - "27016:27016/udp"
+    volumes:
+      - server_b_data:/conanexiles
+      - server_b_wine:/wine
+      - server_b_backups:/backups
+
+volumes:
+  server_a_data:
+  server_a_wine:
+  server_a_backups:
+  server_b_data:
+  server_b_wine:
+  server_b_backups:

@@ -1,0 +1,40 @@
+# Modded server example.
+#
+# MOD_IDS is a comma-separated list in load order. The runtime downloads each
+# item with SteamCMD, materialises one immutable generation, and only then
+# swaps modlist.txt, so a failed download leaves the previous mod set working.
+#
+# Set MOD_IDS in .env (see .env.example). Leave the line out entirely to keep a
+# hand-managed modlist inside the volume.
+name: conanexileslegacy-modded
+
+services:
+  conan:
+    image: conanexileslegacy:local
+    build:
+      context: ../../src
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 180s
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - .env
+    environment:
+      # Example list; replace with the Workshop ids you actually run.
+      MOD_IDS: "${MOD_IDS:-111111111,222222222}"
+      MOD_UPDATE_CHECK: "true"
+    ports:
+      - "${GAME_PORT:-7777}:${GAME_PORT:-7777}/udp"
+      - "${PINGER_PORT:-7778}:${PINGER_PORT:-7778}/udp"
+      - "${QUERY_PORT:-27015}:${QUERY_PORT:-27015}/udp"
+    volumes:
+      - modded_data:/conanexiles
+      - modded_wine:/wine
+      - modded_backups:/backups
+
+volumes:
+  modded_data:
+  modded_wine:
+  modded_backups:

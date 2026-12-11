@@ -1,0 +1,43 @@
+# Portainer stack — pre-built image
+#
+# STATUS: the image below is NOT PUBLISHED YET. This file is the shape of the
+# stack that will work once `ghcr.io/porkmagus/conanexileslegacy` exists (see
+# docs/release-checklist.md). Until then use the repository build at the root
+# of this repository, or build and tag the image yourself:
+#
+#   docker build --platform linux/amd64 -t ghcr.io/porkmagus/conanexileslegacy:1.0.0 ./src
+#
+# In Portainer: Stacks → Add stack → Web editor → paste this file → set the
+# environment variables in the UI (Portainer writes them as the stack's .env,
+# which this compose file reads through env_file).
+name: conanexileslegacy
+
+services:
+  conan:
+    image: ghcr.io/porkmagus/conanexileslegacy:1.0.0
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 180s
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - .env
+    ports:
+      - "${GAME_PORT:-7777}:${GAME_PORT:-7777}/udp"
+      - "${PINGER_PORT:-7778}:${PINGER_PORT:-7778}/udp"
+      - "${QUERY_PORT:-27015}:${QUERY_PORT:-27015}/udp"
+    volumes:
+      - conan_data:/conanexiles
+      - conan_wine:/wine
+      - conan_backups:/backups
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  conan_data:
+  conan_wine:
+  conan_backups:

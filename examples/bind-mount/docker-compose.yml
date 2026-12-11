@@ -1,0 +1,28 @@
+# Bind-mount example: game files visible on the host.
+#
+# Set PUID/PGID in .env to the host user that should own ./data, ./wine and
+# ./backups. The entrypoint adopts ownership on first start and then leaves the
+# files alone. Do not chmod 777 anything to "make it work" — fix the ids.
+name: conanexileslegacy-bind
+
+services:
+  conan:
+    image: conanexileslegacy:local
+    build:
+      context: ../../src
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 180s
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - .env
+    ports:
+      - "${GAME_PORT:-7777}:${GAME_PORT:-7777}/udp"
+      - "${PINGER_PORT:-7778}:${PINGER_PORT:-7778}/udp"
+      - "${QUERY_PORT:-27015}:${QUERY_PORT:-27015}/udp"
+    volumes:
+      - ./data:/conanexiles
+      - ./wine:/wine
+      - ./backups:/backups
