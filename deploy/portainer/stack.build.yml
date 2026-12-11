@@ -1,0 +1,42 @@
+# Conan Exiles Legacy — Portainer build-from-repository stack.
+#
+# For the period before the GHCR image is published, and for anyone who wants to
+# build their own. In Portainer: Stacks -> Add stack -> Repository.
+#
+#   Repository URL : https://github.com/porkmagus/conanexileslegacy
+#   Reference      : refs/heads/main
+#   Compose path   : deploy/portainer/stack.build.yml
+#
+# Add ADMIN_PASSWORD under "Environment variables", then deploy. The build runs
+# on the Docker host (linux/amd64) and takes a few minutes.
+services:
+  conan:
+    image: conanexileslegacy:local
+    build:
+      context: ../../src
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 180s
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in this stack's environment variables}"
+      SERVER_NAME: "Conan Exiles Legacy"
+      TZ: "UTC"
+      GAME_PORT: "7777"
+      PINGER_PORT: "7778"
+      QUERY_PORT: "27015"
+    ports:
+      - "7777:7777/udp"
+      - "7778:7778/udp"
+      - "27015:27015/udp"
+    volumes:
+      - legacy_data:/conanexiles
+      - legacy_wine:/wine
+      - legacy_backups:/backups
+
+volumes:
+  legacy_data:
+  legacy_wine:
+  legacy_backups:

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master, "feat/**", "fix/**"]
+    branches: [main, "feat/**", "fix/**"]
   pull_request:
   workflow_dispatch:
 
@@ -43,7 +43,7 @@ jobs:
           while IFS= read -r script; do
             bash -n "$script"
             echo "ok $script"
-          done < <(find src tests -name '*.sh' -type f | sort)
+          done < <(find src tests tools -name '*.sh' -type f | sort)
 
       - name: ShellCheck
         run: |
@@ -52,23 +52,13 @@ jobs:
           sudo apt-get install -y -qq shellcheck
           while IFS= read -r script; do
             shellcheck --severity=warning "$script"
-          done < <(find src tests -name '*.sh' -type f | sort)
+          done < <(find src tests tools -name '*.sh' -type f | sort)
 
       - name: Compose files are valid
-        run: |
-          set -euo pipefail
-          cp .env.example .env
-          docker compose config --quiet
-          for dir in examples/bind-mount examples/modded examples/multi-instance examples/portainer; do
-            (
-              cd "$dir"
-              cp ../../.env.example .env
-              file="docker-compose.yml"
-              [[ -f "$file" ]] || file="stack.yml"
-              docker compose -f "$file" config --quiet
-              rm -f .env
-            )
-          done
+        run: ./tools/check_compose.sh
+
+      - name: Documentation links, identity and Portainer embed
+        run: python3 tools/check_docs.py
 
       - name: No secrets or build output committed
         run: |

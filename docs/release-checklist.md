@@ -64,7 +64,7 @@ release-candidate banner.
 
 1. Update `__version__` in `src/cond/__init__.py`.
 2. Update `CHANGELOG.md`: move `Unreleased` items under the new version, date it.
-3. Update the image tag in `examples/portainer/stack.yml` and the
+3. Update the image tag in `deploy/portainer/stack.yml` and the
    `docker run` examples in the docs.
 4. `git commit -m "release: vX.Y.Z"`.
 5. `git tag -a vX.Y.Z -m "vX.Y.Z"`.
@@ -97,14 +97,14 @@ GitHub does not let a workflow change package visibility. After the first push:
 1. Repository → *Packages* → `conanexileslegacy`.
 2. *Package settings* → *Danger Zone* → *Change visibility* → **Public**.
 3. Under *Manage access*, confirm the package is linked to
-   `porkmagus/docker-conanexileslegacy` (the OCI source label does the linking;
+   `porkmagus/conanexileslegacy` (the OCI source label does the linking;
    the settings page shows it).
 4. Pull anonymously on a clean machine:
    ```bash
    docker pull ghcr.io/porkmagus/conanexileslegacy:X.Y.Z
    ```
 
-Until step 4 succeeds, `examples/portainer/stack.yml` must stay labelled
+Until step 4 succeeds, `deploy/portainer/stack.yml` must stay labelled
 "not published".
 
 ## Release notes template

@@ -1,33 +1,36 @@
-# Local build + run (Docker Compose v2, Linux AMD64).
+# Conan Exiles Legacy — canonical deployment (pre-built image).
 #
 #   cp .env.example .env      # set ADMIN_PASSWORD
-#   docker compose up -d --build
+#   docker compose up -d
 #
-# For the pre-built image see examples/portainer/stack.yml (image not published
-# yet — read that file before using it).
+# The GHCR image is not published yet. Until it is, use the build overlay:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+#
+# The project name is pinned so an existing `conanexileslegacy_legacy_*` volume
+# keeps being used even if the clone directory is renamed.
 name: conanexileslegacy
 
 services:
   conan:
-    image: conanexileslegacy:local
-    build:
-      context: ./src
+    image: ghcr.io/porkmagus/conanexileslegacy:latest
     platform: linux/amd64
     init: true
     restart: unless-stopped
-    # The runtime asks the game to stop (SIGINT), waits, then escalates.
+    # The runtime asks the game to save and exit (SIGINT), waits, then escalates.
     stop_grace_period: 180s
     security_opt:
       - no-new-privileges:true
     env_file:
       - .env
+    environment:
+      # Always passed so the runtime can reject a game port whose neighbour is
+      # not published (the server binds GAME_PORT+1 for the server-list pinger).
+      PINGER_PORT: "${PINGER_PORT:-7778}"
     ports:
       - "${GAME_PORT:-7777}:${GAME_PORT:-7777}/udp"
-      # The game reserves game-port + 1 for the server-list pinger. If you change
-      # GAME_PORT you must change PINGER_PORT to match (game port + 1).
       - "${PINGER_PORT:-7778}:${PINGER_PORT:-7778}/udp"
       - "${QUERY_PORT:-27015}:${QUERY_PORT:-27015}/udp"
-      # RCON stays private: uncomment only together with a strong password and a
+      # RCON stays private. Uncomment only with a strong RCON_PASSWORD and a
       # firewall rule or SSH tunnel.
       # - "${RCON_PORT:-25575}:${RCON_PORT:-25575}/tcp"
     volumes:

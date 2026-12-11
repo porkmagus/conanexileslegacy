@@ -1,0 +1,103 @@
+#!/bin/bash
+# Validate every deployment file the project ships.
+#
+# Run from anywhere: tools/check_compose.sh
+# Used by CI ("compose" job) and safe to run locally. It creates a throwaway
+# .env when the repository does not have one, and removes it again, so an
+# operator's real .env is never touched.
+set -u
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root" || exit 78
+
+pass=0
+fail=0
+created_env=0
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"; if [ "$created_env" = 1 ]; then rm -f .env; fi' EXIT
+
+if [ ! -f .env ]; then
+    cp .env.example .env
+    printf 'ADMIN_PASSWORD=%s\n' "compose-check-password" >> .env
+    created_env=1
+fi
+
+ok() { printf 'ok   %s\n' "$1"; pass=$((pass + 1)); }
+bad() { printf 'FAIL %s\n' "$1"; fail=$((fail + 1)); }
+
+expect_ok() {
+    local name="$1"
+    shift
+    if "$@" >"$scratch/out" 2>&1; then
+        ok "$name"
+    else
+        bad "$name"
+        sed 's/^/     /' "$scratch/out" | tail -5
+    fi
+}
+
+expect_fail() {
+    local name="$1"
+    shift
+    if "$@" >"$scratch/out" 2>&1; then
+        bad "$name (expected failure)"
+    else
+        ok "$name"
+    fi
+}
+
+# ---- canonical deployment -------------------------------------------------
+expect_ok "docker-compose.yml (prebuilt)" docker compose config --quiet
+expect_ok "docker-compose.yml + build overlay" \
+    docker compose -f docker-compose.yml -f docker-compose.build.yml config --quiet
+
+# ---- Portainer files ------------------------------------------------------
+expect_ok "deploy/portainer/stack.yml (with password)" \
+    env ADMIN_PASSWORD=compose-check-password docker compose -f deploy/portainer/stack.yml config --quiet
+expect_fail "deploy/portainer/stack.yml refuses to render without a password" \
+    env -u ADMIN_PASSWORD docker compose -f deploy/portainer/stack.yml config --quiet
+expect_ok "deploy/portainer/stack.build.yml (with password)" \
+    env ADMIN_PASSWORD=compose-check-password docker compose -f deploy/portainer/stack.build.yml config --quiet
+
+# ---- advanced examples ----------------------------------------------------
+for dir in examples/bind-mount examples/modded examples/multi-instance; do
+    # Deterministic env: example defaults plus a throwaway password, so a
+    # developer's local .env can never mask a broken example.
+    cp .env.example "$dir/.env"
+    printf 'ADMIN_PASSWORD=%s\n' "compose-check-password" >> "$dir/.env"
+    expect_ok "$dir/docker-compose.yml" \
+        docker compose --env-file "$dir/.env" -f "$dir/docker-compose.yml" config --quiet
+    rm -f "$dir/.env"
+done
+
+# ---- interpolation: custom ports reach the published mappings -------------
+custom="$scratch/custom.yml"
+if GAME_PORT=7800 PINGER_PORT=7801 QUERY_PORT=27016 docker compose config >"$custom" 2>"$scratch/err"; then
+    if grep -q 'published: "7800"' "$custom" && grep -q 'published: "7801"' "$custom"; then
+        ok "custom GAME_PORT/PINGER_PORT interpolate into the port mappings"
+    else
+        bad "custom ports did not reach the published mappings"
+    fi
+else
+    bad "custom port interpolation failed"
+    sed 's/^/     /' "$scratch/err" | tail -5
+fi
+
+# ---- RCON must never be published by default ------------------------------
+rcon_published=0
+for file in docker-compose.yml deploy/portainer/stack.yml deploy/portainer/stack.build.yml \
+    examples/bind-mount/docker-compose.yml examples/modded/docker-compose.yml \
+    examples/multi-instance/docker-compose.yml; do
+    if grep -E '^\s*-\s*"?\$\{?RCON_PORT' "$file" | grep -v '^\s*#' >/dev/null 2>&1; then
+        rcon_published=1
+        printf '     %s publishes RCON\n' "$file"
+    fi
+done
+if [ "$rcon_published" = 0 ]; then
+    ok "RCON is not published by any shipped compose file"
+else
+    bad "a shipped compose file publishes RCON by default"
+fi
+
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]

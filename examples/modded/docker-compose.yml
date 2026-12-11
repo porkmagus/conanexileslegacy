@@ -1,18 +1,20 @@
-# Modded server example.
+# Modded server — an ordered Workshop list.
 #
-# MOD_IDS is a comma-separated list in load order. The runtime downloads each
-# item with SteamCMD, materialises one immutable generation, and only then
-# swaps modlist.txt, so a failed download leaves the previous mod set working.
+#   cp ../../.env.example .env    # set ADMIN_PASSWORD
+#   docker compose up -d
 #
-# Set MOD_IDS in .env (see .env.example). Leave the line out entirely to keep a
-# hand-managed modlist inside the volume.
+# Before the image is published, append the repository's build overlay:
+#   docker compose -f docker-compose.yml -f ../../docker-compose.build.yml up -d --build
+#
+# 880454836 is Pippi, a long-standing Legacy-compatible server-side mod and the
+# one used during acceptance. SteamCMD can prove a mod downloaded and is listed
+# in order; it cannot prove a given mod is compatible with Legacy or with the
+# other mods in the list. Test a new stack on a copy of the world first.
 name: conanexileslegacy-modded
 
 services:
   conan:
-    image: conanexileslegacy:local
-    build:
-      context: ../../src
+    image: ghcr.io/porkmagus/conanexileslegacy:latest
     platform: linux/amd64
     init: true
     restart: unless-stopped
@@ -22,9 +24,7 @@ services:
     env_file:
       - .env
     environment:
-      # Example list; replace with the Workshop ids you actually run.
-      MOD_IDS: "${MOD_IDS:-111111111,222222222}"
-      MOD_UPDATE_CHECK: "true"
+      MOD_IDS: "${MOD_IDS:-880454836}"
     ports:
       - "${GAME_PORT:-7777}:${GAME_PORT:-7777}/udp"
       - "${PINGER_PORT:-7778}:${PINGER_PORT:-7778}/udp"

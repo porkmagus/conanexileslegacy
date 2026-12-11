@@ -1,27 +1,30 @@
-# Two independent servers on one host.
+# Two independent servers on one host: separate volumes, separate ports.
 #
-# Each service has its own volumes and its own published ports. They share this
-# compose project and the ADMIN_PASSWORD from .env; give each one its own name
-# and port block. Game ports must be at least 2 apart because the game reserves
-# game-port + 1 for the server-list pinger.
+#   cp ../../.env.example .env    # set ADMIN_PASSWORD (used by both)
+#   docker compose up -d
+#
+# Before the image is published, append the repository's build overlay:
+#   docker compose -f docker-compose.yml -f ../../docker-compose.build.yml up -d --build
+#
+# Game ports must be at least two apart: each server reserves GAME_PORT+1 for the
+# server-list pinger, and the runtime refuses to start if PINGER_PORT is not
+# exactly GAME_PORT+1.
 name: conanexileslegacy-two
 
 services:
   server-a:
-    image: conanexileslegacy:local
-    build:
-      context: ../../src
+    image: ghcr.io/porkmagus/conanexileslegacy:latest
     platform: linux/amd64
     init: true
     restart: unless-stopped
     stop_grace_period: 180s
     security_opt:
       - no-new-privileges:true
-    env_file:
-      - .env
     environment:
-      SERVER_NAME: "Legacy A"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?set ADMIN_PASSWORD, e.g. in .env}"
+      SERVER_NAME: "${SERVER_A_NAME:-Legacy A}"
       GAME_PORT: "7777"
+      PINGER_PORT: "7778"
       QUERY_PORT: "27015"
     ports:
       - "7777:7777/udp"
@@ -33,20 +36,18 @@ services:
       - server_a_backups:/backups
 
   server-b:
-    image: conanexileslegacy:local
-    build:
-      context: ../../src
+    image: ghcr.io/porkmagus/conanexileslegacy:latest
     platform: linux/amd64
     init: true
     restart: unless-stopped
     stop_grace_period: 180s
     security_opt:
       - no-new-privileges:true
-    env_file:
-      - .env
     environment:
-      SERVER_NAME: "Legacy B"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?set ADMIN_PASSWORD, e.g. in .env}"
+      SERVER_NAME: "${SERVER_B_NAME:-Legacy B}"
       GAME_PORT: "7800"
+      PINGER_PORT: "7801"
       QUERY_PORT: "27016"
     ports:
       - "7800:7800/udp"
