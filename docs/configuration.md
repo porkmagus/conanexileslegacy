@@ -13,7 +13,7 @@ value you did not ask for.
    means "leave the existing setting alone". A variable that is *present and
    empty* means "set it to empty". The difference matters most for `MOD_IDS`.
 2. **The INI files belong to the operator.** Only the specific key a variable
-   maps to is rewritten. Comments, ordering, unknown sections and keys this fork
+   maps to is rewritten. Comments, ordering, unknown sections and keys this project
    knows nothing about survive byte for byte.
 
 Precedence, highest first:
@@ -25,7 +25,7 @@ Precedence, highest first:
 
 A fresh install additionally gets a minimal `ServerSettings.ini` with
 `AdminPassword` and `PVPEnabled` only. The game fills in every other key with
-its own defaults, so this fork cannot pin you to a stale snapshot of somebody
+its own defaults, so this project cannot pin you to a stale snapshot of somebody
 else's gameplay values.
 
 ## Container variables

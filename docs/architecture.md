@@ -32,7 +32,7 @@ master/slave leadership. Both were removed:
 - supervisor can start and stop a process but cannot reason about "do not update
   while running", "one SteamCMD at a time", or "verify the build after an update";
 - Redis existed only so multiple containers could agree who updates, a mode this
-  fork does not support. Keeping it would mean shipping a second service and a
+  project does not support. Keeping it would mean shipping a second service and a
   passwordless network dependency for no benefit.
 
 Everything supervisor did for the game — start, stop, restart, forward signals —

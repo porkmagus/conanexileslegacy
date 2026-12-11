@@ -337,7 +337,7 @@ Deeper: [docs/troubleshooting.md](docs/troubleshooting.md).
 | [docs/configuration.md](docs/configuration.md) | Every variable, INI mapping, precedence |
 | [docs/mods.md](docs/mods.md) | Workshop behaviour, generations, manual lists |
 | [docs/backups-and-restore.md](docs/backups-and-restore.md) | Schedule, retention, restore, disaster recovery |
-| [docs/migration.md](docs/migration.md) | From upstream, from the first fork, root-owned volumes |
+| [docs/migration.md](docs/migration.md) | From upstream, from the previous release, root-owned volumes |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | States, log lines, common failures |
 | [docs/security.md](docs/security.md) | Threat model, secrets, RCON, hardening |
 | [docs/architecture.md](docs/architecture.md) | How the runtime works and why |

@@ -17,6 +17,7 @@ you deployed from an earlier checkout:
 | branch `master` | `main` |
 | image `conanexileslegacy:local` (built) | `ghcr.io/porkmagus/conanexileslegacy` (published) or the build overlay |
 | root compose built locally | root compose pulls the image; `docker-compose.build.yml` builds |
+| Portainer example at `examples/portainer/stack.yml` | `deploy/portainer/stack.yml` (same stack, no `env_file`) |
 | Portainer example volumes `conan_data` / `conan_wine` / `conan_backups` | `legacy_data` / `legacy_wine` / `legacy_backups` |
 
 **Volumes are the only part that can bite you.** The canonical compose file pins
@@ -75,7 +76,7 @@ few days.
 Upstream kept everything in one volume mounted at `/conanexiles` (game install,
 `ConanSandbox/Saved`, mods) plus a Redis instance for its master/slave mode.
 
-What this fork expects:
+What this project expects:
 
 | Path | Required | Notes |
 | --- | --- | --- |
