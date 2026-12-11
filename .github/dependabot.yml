@@ -1,0 +1,17 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    commit-message:
+      prefix: "ci"
+    labels: ["dependencies", "ci"]
+
+  - package-ecosystem: "docker"
+    directory: "/src"
+    schedule:
+      interval: "monthly"
+    commit-message:
+      prefix: "docker"
+    labels: ["dependencies", "docker"]

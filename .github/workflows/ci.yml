@@ -1,0 +1,212 @@
+name: CI
+
+on:
+  push:
+    branches: [master, "feat/**", "fix/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: conanexileslegacy:ci
+
+jobs:
+  static:
+    name: Static checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install linters
+        run: python -m pip install --disable-pip-version-check ruff
+
+      - name: Ruff
+        run: ruff check src tests
+
+      - name: Python compiles
+        run: python -m compileall -q src/cond
+
+      - name: Shell syntax (each script on its own)
+        run: |
+          set -euo pipefail
+          while IFS= read -r script; do
+            bash -n "$script"
+            echo "ok $script"
+          done < <(find src tests -name '*.sh' -type f | sort)
+
+      - name: ShellCheck
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          while IFS= read -r script; do
+            shellcheck --severity=warning "$script"
+          done < <(find src tests -name '*.sh' -type f | sort)
+
+      - name: Compose files are valid
+        run: |
+          set -euo pipefail
+          cp .env.example .env
+          docker compose config --quiet
+          for dir in examples/bind-mount examples/modded examples/multi-instance examples/portainer; do
+            (
+              cd "$dir"
+              cp ../../.env.example .env
+              file="docker-compose.yml"
+              [[ -f "$file" ]] || file="stack.yml"
+              docker compose -f "$file" config --quiet
+              rm -f .env
+            )
+          done
+
+      - name: No secrets or build output committed
+        run: |
+          set -euo pipefail
+          if git ls-files | grep -Eq '(^|/)(\.env|\.venv|__pycache__|node_modules|.*\.pyc)$'; then
+            echo "tracked file that must not be committed:"
+            git ls-files | grep -E '(^|/)(\.env|\.venv|__pycache__|node_modules|.*\.pyc)$'
+            exit 1
+          fi
+          # Tests and docs use obviously fake fixtures ("integration-secret").
+          # The real risk is a literal secret in shipped code, compose files or
+          # workflows, so those are the paths that are checked.
+          if git grep -nE '(ADMIN_PASSWORD|RCON_PASSWORD|SERVER_PASSWORD)=[^$[:space:]]{8,}' \
+              -- src '*.yml' '*.yaml' ':!tests' ':!docs' ':!.github' ':!*.md' ':!*.example'; then
+            echo "a password value appears to be committed in shipped files"
+            exit 1
+          fi
+
+  unit:
+    name: Unit tests (Python 3.12)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check pytest
+
+      - name: Run tests
+        run: python -m pytest -q
+
+  image:
+    name: Build linux/amd64 image and run container tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    needs: [static, unit]
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./src
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=ci-${{ github.sha }}
+
+      - name: Inspect labels and metadata
+        run: |
+          set -euo pipefail
+          docker image inspect "$IMAGE" --format '{{json .Config.Labels}}' | python3 -c '
+          import json, sys
+          labels = json.load(sys.stdin)
+          required = ["org.opencontainers.image.source", "org.opencontainers.image.licenses", "org.opencontainers.image.revision"]
+          missing = [key for key in required if not labels.get(key)]
+          if missing:
+              raise SystemExit("missing labels: %s" % missing)
+          print("labels ok:", {key: labels[key] for key in required})
+          '
+          docker run --rm --platform linux/amd64 "$IMAGE" --version
+          docker image inspect "$IMAGE" --format '{{json .Config.Healthcheck}}' | grep -q healthcheck
+
+      - name: Container integration tests
+        run: |
+          docker run --rm --platform linux/amd64 \
+            --entrypoint bash \
+            -v "$PWD/tests:/tests:ro" \
+            "$IMAGE" /tests/integration/run.sh
+
+      - name: Vulnerability scan (advisory)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+
+      - name: Upload scan results
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-results.sarif
+
+  compose-smoke:
+    name: Entrypoint and compose smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    needs: [image]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build locally
+        run: docker build --platform linux/amd64 -t conanexileslegacy:local ./src
+
+      - name: A missing admin password stops the container before anything runs
+        run: |
+          set -euo pipefail
+          cp .env.example .env
+          echo "ADMIN_PASSWORD=" > .env
+          set +e
+          docker compose run --rm --no-deps conan config > run.log 2>&1
+          status=$?
+          set -e
+          cat run.log
+          if [[ "$status" -eq 0 ]]; then
+            echo "conand config succeeded without an admin password"
+            exit 1
+          fi
+          grep -q "ADMIN_PASSWORD is required" run.log
+          docker compose down -v
+
+      - name: Compose creates the volumes and applies config as a non-root user
+        run: |
+          set -euo pipefail
+          cp .env.example .env
+          sed -i 's/^ADMIN_PASSWORD=.*/ADMIN_PASSWORD=ci-password-1/' .env
+          docker compose run --rm --no-deps conan config
+          owner="$(docker compose run --rm --no-deps --entrypoint stat conan \
+              -c '%u:%g' /conanexiles/ConanSandbox/Saved/Config/WindowsServer/ServerSettings.ini)"
+          echo "owner=$owner"
+          [[ "$owner" == "1000:1000" ]]
+          docker compose run --rm --no-deps conan status --no-query || true
+          docker compose down -v

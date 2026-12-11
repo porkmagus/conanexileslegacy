@@ -1,0 +1,182 @@
+# Configuration reference
+
+Everything is configured with environment variables. `ADMIN_PASSWORD` is the
+only one you must set; everything else has a working default.
+
+The runtime validates the whole environment at startup and refuses to start on a
+bad value, listing every problem at once. It never guesses, and it never writes a
+value you did not ask for.
+
+## Two rules that explain the rest
+
+1. **Presence matters.** A variable that is *absent* (commented out in `.env`)
+   means "leave the existing setting alone". A variable that is *present and
+   empty* means "set it to empty". The difference matters most for `MOD_IDS`.
+2. **The INI files belong to the operator.** Only the specific key a variable
+   maps to is rewritten. Comments, ordering, unknown sections and keys this fork
+   knows nothing about survive byte for byte.
+
+Precedence, highest first:
+
+1. `CONANEXILES_<File>_<Section>_<Key>` (the upstream-compatible escape hatch)
+2. A convenience variable (`SERVER_NAME`, `PVP_ENABLED`, …)
+3. The value already in the INI file
+4. The server's own defaults, applied by the game on first load
+
+A fresh install additionally gets a minimal `ServerSettings.ini` with
+`AdminPassword` and `PVPEnabled` only. The game fills in every other key with
+its own defaults, so this fork cannot pin you to a stale snapshot of somebody
+else's gameplay values.
+
+## Container variables
+
+| Variable | Default | Accepted | Effect |
+| --- | --- | --- | --- |
+| `ADMIN_PASSWORD` | — (**required**) | 8+ chars, not a placeholder | In-game admin password |
+| `SERVER_NAME` | `Conan Exiles Legacy` | 1–200 chars | Advertised server name |
+| `SERVER_PASSWORD` | *(empty)* | any string | Join password; empty means open |
+| `MAX_PLAYERS` | `20` | 1–200 | Player cap. Applied as `-MaxPlayers=` on the launch command; the `Engine.ini` key alone is ignored by this build (verified live) |
+| `SERVER_REGION` | *(unset)* | 0–5 | Server-browser filter: 0 Europe, 1 North America, 2 Asia, 3 Australia, 4 South America, 5 Japan |
+| `GAME_PORT` | `7777` | 1–65534 | Game UDP port; `GAME_PORT+1` is the pinger |
+| `QUERY_PORT` | `27015` | 1–65535 | A2S/UDP query port; must differ from the game port and its neighbour |
+| `PVP_ENABLED` | *(unset)* | boolean | PvP on/off |
+| `DROP_ON_DEATH` | *(unset)* | boolean | Drops equipped items on death (`DropEquipmentOnDeath`) |
+| `XP_MULTIPLIER` | *(unset)* | 0.01–100 | `PlayerXPRateMultiplier` |
+| `HARVEST_MULTIPLIER` | *(unset)* | 0.01–100 | `HarvestAmountMultiplier` |
+| `CRAFTING_MULTIPLIER` | *(unset)* | 0.01–100 | **Cost** multiplier (`CraftingCostMultiplier`); below 1 is cheaper. `CRAFTING_COST_MULTIPLIER` is accepted as an alias |
+| `MOD_IDS` | *(unset)* | comma-separated ids | Managed Workshop list in load order |
+| `MOD_UPDATE_CHECK` | `false` | boolean | Re-download Workshop items each update tick to detect mod updates |
+| `MOD_KEEP_GENERATIONS` | `2` | 1–10 | How many previous mod generations stay on disk |
+| `AUTO_UPDATE` | `true` | boolean | Poll Steam for new Legacy builds |
+| `UPDATE_INTERVAL` | `1800` | 60–604800 | Seconds between update checks |
+| `BACKUP_ENABLED` | `true` | boolean | Scheduled world backups |
+| `BACKUP_INTERVAL` | `21600` | 300–2592000 | Seconds between backups (default 6 h) |
+| `BACKUP_RETENTION` | `7` | 1–365 | Archives kept in `/backups` |
+| `PUID` / `PGID` | `1000` / `1000` | 1–2³¹−1 | UID/GID the game runs as |
+| `TZ` | `UTC` | IANA name | Container and log timezone |
+| `RCON_ENABLED` | `false` | boolean | Enable the game's RCON plugin |
+| `RCON_PASSWORD` | *(empty)* | 8+ chars, ≠ admin | RCON password; required when RCON is on |
+| `RCON_PORT` | `25575` | 1–65535 | RCON TCP port |
+| `SHUTDOWN_TIMEOUT` | `120` | 10–900 | Seconds to wait after SIGINT before SIGTERM |
+| `STOP_ESCALATION_TIMEOUT` | `20` | 5–300 | Seconds to wait after SIGTERM before SIGKILL |
+| `STARTUP_TIMEOUT` | `600` | 60–3600 | Grace period for the first successful query |
+| `HEALTH_INTERVAL` | `15` | 2–600 | Seconds between A2S checks |
+| `UPDATE_TIMEOUT` | `3600` | 300–86400 | Seconds allowed for one SteamCMD step |
+| `STEAM_TIMEOUT` | `180` | 30–1800 | Seconds allowed for Steam metadata calls |
+| `STEAM_RETRIES` | `2` | 0–5 | Retries for a failed update step |
+| `DISK_MIN_FREE_GB` | `10` | 1–1000 | Refuse install/update below this free space |
+| `LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` | Runtime log verbosity |
+| `XVFB_ENABLED` | `true` | boolean | Keep the headless X server (needed by Wine) |
+| `CONANEXILES_INSTANCENAME` | *(unset)* | `[A-Za-z0-9._-]{1,64}` | Legacy `-userdir` mode; advanced, see [migration](migration.md) |
+| `SKIP_OWNERSHIP_FIX` | `false` | boolean | Do not change volume ownership (for externally managed network volumes) |
+
+Booleans accept `true/false`, `1/0`, `yes/no`, `on/off` in any case. Anything
+else is a configuration error.
+
+`SERVER_PASSWORD` and `RCON_PASSWORD` are taken verbatim (no trimming).
+`ADMIN_PASSWORD` must differ from both, and is never written to a log.
+
+### Ports
+
+`GAME_PORT` and `QUERY_PORT` are passed on the command line **and** written to
+the INI files, so the INI and the process agree. If `GAME_PORT` is not set and an
+existing `Engine.ini` already contains a different `Port`, the runtime keeps the
+existing value and warns — it does not silently move a running world to another
+port. Publish the ports you actually use.
+
+The server reserves `GAME_PORT + 1` (UDP) for the server-list pinger and this
+cannot be changed by configuration; publish it too.
+
+## INI mapping
+
+Each convenience variable writes exactly one key. Sources: Funcom's
+[dedicated server documentation](https://conanexiles.com/dedicated-servers) for
+ports and file locations, the community
+[server settings reference](https://conanexiles.fandom.com/wiki/Server_Configuration)
+for `ServerSettings.ini` keys, and the working upstream image for the
+`[OnlineSubsystemSteam]` placement used by this Legacy build. Every mapping below is covered by unit tests, and the ones marked *live* were
+re-confirmed against a real Legacy server during acceptance (G3).
+
+| Variable | File | Section | Key | Type |
+| --- | --- | --- | --- | --- |
+| `SERVER_NAME` | `Engine.ini` | `OnlineSubsystemSteam` | `ServerName` | string (**live**: echoed by A2S) |
+| `SERVER_PASSWORD` | `Engine.ini` | `OnlineSubsystemSteam` | `ServerPassword` | string |
+| `SERVER_REGION` | `ServerSettings.ini` | `ServerSettings` | `serverRegion` | integer 0–5 |
+| `ADMIN_PASSWORD` | `ServerSettings.ini` | `ServerSettings` | `AdminPassword` | string |
+| `PVP_ENABLED` | `ServerSettings.ini` | `ServerSettings` | `PVPEnabled` | `True`/`False` |
+| `DROP_ON_DEATH` | `ServerSettings.ini` | `ServerSettings` | `DropEquipmentOnDeath` | `True`/`False` |
+| `XP_MULTIPLIER` | `ServerSettings.ini` | `ServerSettings` | `PlayerXPRateMultiplier` | `%.6f` |
+| `HARVEST_MULTIPLIER` | `ServerSettings.ini` | `ServerSettings` | `HarvestAmountMultiplier` | `%.6f` |
+| `CRAFTING_MULTIPLIER` | `ServerSettings.ini` | `ServerSettings` | `CraftingCostMultiplier` | `%.6f` |
+| `MAX_PLAYERS` | `Engine.ini` + launch switch | `/Script/Engine.GameSession` | `MaxPlayers` / `-MaxPlayers=` | integer (**live**: the switch is authoritative) |
+| `GAME_PORT` | `Engine.ini` | `URL` | `Port` | integer |
+| `QUERY_PORT` | `Engine.ini` | `OnlineSubsystemSteam` | `ServerQueryPort` | integer (**live**: SourceServerQueries bound the port) |
+| `RCON_ENABLED` | `Game.ini` | `RconPlugin` | `RconEnabled` | `1`/`0` |
+| `RCON_PASSWORD` | `Game.ini` | `RconPlugin` | `RconPassword` | string |
+| `RCON_PORT` | `Game.ini` | `RconPlugin` | `RconPort` | integer |
+
+Deliberately **not** mapped, because the correct key or semantic could not be
+verified: nudity level, purge pacing, decay rates, building damage windows,
+`ServerCommunity`, avatar toggles, `MaxNudity`, and the rest of the ~200
+`ServerSettings.ini` keys. Use the advanced override below for those.
+
+`DROP_ON_DEATH` covers equipped equipment only. Conan has separate keys for the
+shortcut bar and the backpack; set them explicitly if you want them changed.
+
+`CRAFTING_MULTIPLIER` is a **cost** multiplier, matching the engine key. It is
+not a speed multiplier; `ItemConvertionMultiplier` (note the engine's spelling)
+is the crafting-time key and is not mapped.
+
+## Advanced overrides (upstream compatible)
+
+Any key in a known INI file can be set with:
+
+```
+CONANEXILES_<File>_<Section>_<Key>=<value>
+```
+
+Examples:
+
+```dotenv
+CONANEXILES_ServerSettings_ServerSettings_MaxNudity=2
+CONANEXILES_ServerSettings_ServerSettings_ClanMaxSize=12
+CONANEXILES_Engine_/Script/Engine.GameSession_MaxPlayers=30
+CONANEXILES_Game_RconPlugin_RconMaxKarma=60
+CONANEXILES_Engine_Core.Log_LogStreaming=Warning
+```
+
+Rules:
+
+- `<File>` must be one of the INI names this image manages (`Engine`, `Game`,
+  `ServerSettings`, `GameUserSettings`, `Scalability`, `Input`, `DeviceProfiles`,
+  `Hardware`, `GameplayTags`, `GraniteCooked`, `GraniteCookedMod`,
+  `CharacterLOD`, `Compat`, `EditorPerProjectUserSettings`, `Lightmass`).
+  Anything else is ignored with a warning instead of creating an INI the game
+  will never read.
+- Sections cannot contain an underscore (the file/section separator), keys can.
+- Values are written verbatim; newlines are rejected.
+- These win over convenience variables.
+- They cannot contradict `ADMIN_PASSWORD` or `RCON_PASSWORD`. Setting
+  `…_AdminPassword` to a different value is a configuration error, not a silent
+  override.
+- They are **not** interpreted as shell code, ever.
+
+## Validation examples
+
+```text
+$ conand config
+configuration error: invalid configuration:
+  - MAX_PLAYERS must be between 1 and 200, got 0
+  - QUERY_PORT must not be GAME_PORT+1: that UDP port is the server-list pinger
+hint: see docs/configuration.md for the supported variables
+```
+
+The container exits with code 78 (`EX_CONFIG`) so an orchestrator can tell a
+configuration problem from a crash.
+
+## What is never logged
+
+Values are logged only for keys the runtime considers non-secret. Anything whose
+name contains `password`, `secret`, `token` or `key` is printed as `***`. RCON
+passwords are not passed on a command line (they would show in `ps` and in
+`docker inspect`); the CLI reads them from the environment.

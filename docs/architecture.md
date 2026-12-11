@@ -1,0 +1,157 @@
+# Architecture
+
+## One process owns the lifecycle
+
+The container runs exactly one supervisor: `conand`, a Python process started by
+`entrypoint.sh` as PID 1 (or as PID 2 when compose's `init: true` puts tini in
+front). Everything that can change the game state happens in that process:
+
+```
+entrypoint.sh (root, a few seconds)
+  ├─ apply TZ, map conan → PUID/PGID
+  ├─ adopt ownership of the four mount points (once)
+  ├─ verify the target user can write
+  └─ setpriv → conand serve (unprivileged)
+
+conand serve
+  ├─ lifecycle lock (one owner per volume)
+  ├─ install/verify   → SteamCMD under a steam lock, journaled
+  ├─ configuration    → INI files, atomic writes
+  ├─ mods             → staging → generation → atomic modlist swap
+  ├─ Xvfb             → managed child, own session
+  ├─ game process     → managed child, own process group
+  ├─ health           → A2S query every HEALTH_INTERVAL
+  ├─ updates          → only while the game is stopped
+  ├─ backups          → SQLite snapshot API, archive + manifest
+  └─ signals          → SIGTERM/SIGINT → bounded escalation
+```
+
+The upstream image used supervisor for process supervision and Redis for
+master/slave leadership. Both were removed:
+
+- supervisor can start and stop a process but cannot reason about "do not update
+  while running", "one SteamCMD at a time", or "verify the build after an update";
+- Redis existed only so multiple containers could agree who updates, a mode this
+  fork does not support. Keeping it would mean shipping a second service and a
+  passwordless network dependency for no benefit.
+
+Everything supervisor did for the game — start, stop, restart, forward signals —
+is now twenty lines in `Child`, with better diagnostics.
+
+## State machine
+
+```
+bootstrapping ──▶ installing ──▶ preparing-mods ──▶ starting ──▶ ready
+      │                │                │               │          │
+      │                │                │               ▼          ▼
+      │                │                │            degraded ◀─────┘
+      │                │                │               │
+      └────────────────┴────────────────┴──▶ failed     └──▶ updating ──▶ stopping ──▶ stopped
+```
+
+Transitions are written to `/run/conand/state.json` (and mirrored into the
+volume's `.conand` directory at start). `conand status` reads that file; the
+Docker healthcheck reads the same file and answers the only question a load
+balancer or an operator actually has: **did the query port answer recently?**
+
+- `updating` and `stopping` are planned maintenance and count as healthy.
+- `starting` is not healthy. A Wine process that has not loaded the world is
+  exactly the failure a healthcheck must catch.
+- `degraded` is not healthy, but the process keeps running so you can inspect it.
+  Note that a manager which auto-heals unhealthy containers (Arcane, Watchtower,
+  a Swarm probe) will restart the container during a crash backoff and reset the
+  crash-loop brake; see `docs/troubleshooting.md`.
+
+## Failure design
+
+Every operation that can be interrupted has a defined aftermath:
+
+| Operation | If it dies halfway | Aftermath |
+| --- | --- | --- |
+| First install | manifest absent / mismatch | next start re-runs the install |
+| Update | journal `phase: installing` | next start verifies: match → continue, mismatch → refuse to launch |
+| Update, before any file written | journal `phase: prepared` | previous build still verified, server starts on it |
+| Mod sync | staging dir only | previous modlist and generation untouched, staging pruned |
+| Backup | temp file only | no archive with a valid name, previous archives intact |
+| Restore | scratch dir only | volume untouched, pre-restore archive remains |
+| Shutdown | SIGINT, then SIGTERM, then SIGKILL | log states whether a world write was observed |
+
+The rule behind all of these: **never claim a recovery you did not verify**. The
+journal, the marker file (`.legacy-build`) and the manifest build id are the only
+sources of truth, and all three must agree before the server is launched.
+
+## Locks
+
+| Lock | Held by | Protects |
+| --- | --- | --- |
+| `/conanexiles/.conand/locks/lifecycle.lock` | the running runtime | one owner per volume; restore refuses while held |
+| `/conanexiles/.conand/locks/steam.lock` | each SteamCMD invocation | no two SteamCMD runs, ever |
+| threads in one process | the main loop | update/backup/restart coordination |
+
+Locks are `flock` on a file: the kernel releases them when the holder dies, so a
+`docker kill` cannot leave a stale lock that blocks the next start.
+
+## Why the game runs under Wine
+
+The Legacy branch of app 443030 is Windows-only; Funcom never published a Legacy
+Linux depot. Wine 9 (Ubuntu 24.04's packages) runs the shipping executable. The
+image keeps Xvfb because Wine initialises better with a display, and the proven
+command line is unchanged:
+
+```
+wine64 ConanSandboxServer-Win64-Shipping.exe -nosteamclient -game -server -log -Port=7777 -QueryPort=27015
+```
+
+`-nosteamclient` is deliberate: the dedicated server must not try to start a
+Steam client session inside the container.
+
+## Data layout
+
+```
+/conanexiles                    the world volume
+├── steamapps/appmanifest_443030.acf    build id, platform, branch marker
+├── ConanSandbox/Binaries/Win64/…exe    the shipping executable
+├── ConanSandbox/Saved/                 world DBs, INIs, logs
+├── ConanSandbox/Mods/modlist.txt       active mod list (the activation switch)
+├── .legacy-build                       build id that was verified as launchable
+└── .conand/
+    ├── update.json                     update journal
+    ├── ownership.txt                   one-time UID/GID adoption record
+    ├── install.txt                     rendered SteamCMD script
+    ├── locks/                          flock files
+    └── mods/{staging,gens}/            staging and immutable mod generations
+/wine                           WINEPREFIX
+/backups                        archives + .sha256 sidecars
+/run/conand                     state.json for status/healthcheck (tmpfs)
+```
+
+## Module map
+
+| Module | Responsibility |
+| --- | --- |
+| `cond/envcfg.py` | environment contract, validation, presence semantics |
+| `cond/config.py` | variable → INI mapping, precedence, atomic application |
+| `cond/ini.py` | comment-preserving INI editing |
+| `cond/kv.py` | Valve KeyValues (app info, app manifest) |
+| `cond/steam.py` | SteamCMD invocation, branch resolution, verification |
+| `cond/mods.py` | staging, generations, atomic modlist activation |
+| `cond/backup.py` | SQLite snapshots, archives, retention, restore |
+| `cond/a2s.py` | A2S query (readiness) |
+| `cond/rcon.py` | Source RCON client (broadcast only) |
+| `cond/daemon.py` | state machine, process supervision, signals, scheduling |
+| `cond/cli.py` | operator commands and the healthcheck entry point |
+
+## Test strategy
+
+- **Unit** (`tests/unit`, pytest): every module against fixtures — fake SteamCMD
+  binaries, a protocol-faithful RCON server, a real UDP A2S responder, real SQLite
+  databases in WAL mode, and a fake game that can save, ignore signals or crash.
+- **Container integration** (`tests/integration/run.sh`): the real image —
+  installed packages, entrypoint privilege drop, ownership adoption, config,
+  backup/restore round trip, and a full install→launch→SIGTERM→clean-save cycle
+  using a mock SteamCMD.
+- **CI**: static checks, unit tests, image build on a native amd64 runner, the
+  integration suite, a vulnerability scan, and a compose smoke test.
+
+What none of that proves is that the game actually runs. That is what the native
+acceptance gates in [release-checklist.md](release-checklist.md) are for.
