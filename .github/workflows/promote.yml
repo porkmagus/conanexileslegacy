@@ -91,7 +91,8 @@ jobs:
         run: |
           set -euo pipefail
           reference="${IMAGE}:${SOURCE}"
-          actual="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$reference")"
+          # Hash the manifest bytes: the format field can be empty for an index.
+          actual="sha256:$(docker buildx imagetools inspect --raw "$reference" | sha256sum | cut -d' ' -f1)"
           if [ "$actual" != "$DIGEST" ]; then
             echo "::error::$reference resolves to $actual, not the expected $DIGEST."
             echo "Refusing to promote an image that was not the tested one."
@@ -104,8 +105,8 @@ jobs:
           set -euo pipefail
           reference="${IMAGE}:${TARGET}"
           error_file="$(mktemp)"
-          if docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$reference" >"$error_file" 2>&1; then
-            existing="$(head -1 "$error_file")"
+          if docker buildx imagetools inspect --raw "$reference" >"$error_file" 2>&1; then
+            existing="sha256:$(sha256sum < "$error_file" | cut -d' ' -f1)"
             if [ "$existing" = "$DIGEST" ]; then
               echo "$reference already points at this digest; nothing to change"
               echo "ALREADY_PROMOTED=true" >> "$GITHUB_ENV"

@@ -30,8 +30,19 @@ fail=0
 ok() { printf 'ok   %s\n' "$1"; pass=$((pass + 1)); }
 bad() { printf 'FAIL %s\n' "$1"; fail=$((fail + 1)); }
 
+# Digest of whatever the tag resolves to, computed from the manifest bytes.
+# `.Manifest.Digest` is empty for some media types (an OCI index, for example),
+# which is exactly the failure this dry run exists to catch.
+if command -v sha256sum >/dev/null 2>&1; then
+    sha256() { sha256sum | cut -d' ' -f1; }
+else
+    sha256() { shasum -a 256 | cut -d' ' -f1; }
+fi
+
 digest_of() {
-    docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$1"
+    local sum
+    sum="$(docker buildx imagetools inspect --raw "$1" | sha256)"
+    printf 'sha256:%s' "$sum"
 }
 
 # A tiny image whose content we control, so two versions have two digests.

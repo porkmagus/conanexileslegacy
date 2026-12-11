@@ -81,7 +81,7 @@ jobs:
           error_file="$(mktemp)"
           if docker buildx imagetools inspect "$reference" >"$error_file" 2>&1; then
             echo "::error::$reference already exists. Version tags are immutable; publish a new version."
-            docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' "$reference" || true
+            echo "existing digest: sha256:$(docker buildx imagetools inspect --raw "$reference" | sha256sum | cut -d' ' -f1)"
             exit 1
           fi
           if grep -qiE 'manifest unknown|not found|name unknown' "$error_file"; then

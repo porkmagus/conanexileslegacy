@@ -192,7 +192,8 @@ jobs:
           cp .env.example .env
           echo "ADMIN_PASSWORD=" > .env
           set +e
-          docker compose run --rm --no-deps conan config > run.log 2>&1
+          docker compose -f docker-compose.yml -f docker-compose.build.yml \
+            run --rm --no-deps conan config > run.log 2>&1
           status=$?
           set -e
           cat run.log
@@ -201,17 +202,20 @@ jobs:
             exit 1
           fi
           grep -q "ADMIN_PASSWORD is required" run.log
-          docker compose down -v
+          docker compose -f docker-compose.yml -f docker-compose.build.yml down -v
 
       - name: Compose creates the volumes and applies config as a non-root user
         run: |
           set -euo pipefail
           cp .env.example .env
           sed -i 's/^ADMIN_PASSWORD=.*/ADMIN_PASSWORD=ci-password-1/' .env
-          docker compose run --rm --no-deps conan config
-          owner="$(docker compose run --rm --no-deps --entrypoint stat conan \
+          docker compose -f docker-compose.yml -f docker-compose.build.yml \
+            run --rm --no-deps conan config
+          owner="$(docker compose -f docker-compose.yml -f docker-compose.build.yml \
+            run --rm --no-deps --entrypoint stat conan \
               -c '%u:%g' /conanexiles/ConanSandbox/Saved/Config/WindowsServer/ServerSettings.ini)"
           echo "owner=$owner"
           [[ "$owner" == "1000:1000" ]]
-          docker compose run --rm --no-deps conan status --no-query || true
-          docker compose down -v
+          docker compose -f docker-compose.yml -f docker-compose.build.yml \
+            run --rm --no-deps conan status --no-query || true
+          docker compose -f docker-compose.yml -f docker-compose.build.yml down -v
