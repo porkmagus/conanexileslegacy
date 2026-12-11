@@ -83,8 +83,9 @@ inherits a v1.0 waiver.
 | V7 | README/Portainer paste test | ✅ | Compose validation + docs checker; no `.env` required for the pasted stack |
 | V8 | Image smoke on a native AMD64 host | ✅ | built on server2; 32/32 integration checks, live collection resolution from inside the image; see the v1.1 evidence log |
 
-None of the partial gates may be carried into release notes as a pass. The
-owner decides whether to publish with V2/V5 open.
+None of the partial gates may be carried into release notes as a pass. The owner
+promoted `1.1.0` on 2026-12-11 with V2 and V5 still open; they remain **not run**,
+not passed. Candidate run: 48858983218. Promotion run: 48862013906.
 
 ## Release process
 

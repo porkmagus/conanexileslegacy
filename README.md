@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/porkmagus/conanexileslegacy/actions/workflows/ci.yml"><img src="https://github.com/porkmagus/conanexileslegacy/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
   <a href="https://github.com/porkmagus/conanexileslegacy/pkgs/container/conanexileslegacy"><img src="https://img.shields.io/badge/image-ghcr.io%2Fporkmagus%2Fconanexileslegacy%3Alatest-C98A3C?logo=docker&logoColor=white" alt="Container image: ghcr.io/porkmagus/conanexileslegacy:latest"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/published-1.0.0-C98A3C" alt="Published image: 1.0.0"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/published-1.1.0-C98A3C" alt="Published image: 1.1.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-E7DCC7" alt="License: MIT"></a>
   <a href="#requirements"><img src="https://img.shields.io/badge/platform-linux%2Famd64-2A3038" alt="Platform: linux/amd64"></a>
   <a href="https://github.com/porkmagus/conanexileslegacy/issues"><img src="https://img.shields.io/badge/support-issues-E7DCC7" alt="Support: GitHub issues"></a>
@@ -36,11 +36,10 @@
 > Legacy branch is unavailable rather than quietly installing Enhanced.
 
 > [!NOTE]
-> **Release status.** `ghcr.io/porkmagus/conanexileslegacy:latest` and `:1.0.0`
-> point at the same tested digest (`1.0.0-rc.1` was promoted byte-for-byte). `main`
-> carries the v1.1 runtime; features marked **v1.1** ship in the next candidate
-> image. There is no GitHub Release or git tag yet — the registry is the source of
-> truth. Details: [release checklist](docs/release-checklist.md).
+> **Release status.** `ghcr.io/porkmagus/conanexileslegacy:latest` and `:1.1.0`
+> point at the same tested digest (`1.1.0-rc.1` was promoted byte-for-byte). The
+> v1.1 runtime is live. There is no GitHub Release or git tag yet — the registry is
+> the source of truth. Details: [release checklist](docs/release-checklist.md).
 
 ## Start here
 
@@ -68,7 +67,7 @@ the stack below, add `ADMIN_PASSWORD` under **Environment variables**, then
 # Conan Exiles Legacy — paste-ready Portainer stack (Docker Standalone only).
 # Setup steps are in the README, under "Portainer".
 #
-# `latest` is the moving release tag. Pin a version tag such as :1.0.0-rc.1 for a
+# `latest` is the moving release tag. Pin a version tag such as :1.1.0 for a
 # reproducible deployment, or keep :latest to follow releases automatically.
 #
 # Do not publish port 25575 unless you have enabled RCON with a strong password
@@ -126,7 +125,7 @@ docker compose up -d
 ```
 
 That pulls `ghcr.io/porkmagus/conanexileslegacy:latest`. To pin a version, set
-`image: ghcr.io/porkmagus/conanexileslegacy:1.0.0-rc.1` in `docker-compose.yml`
+`image: ghcr.io/porkmagus/conanexileslegacy:1.1.0` in `docker-compose.yml`
 or override it in a local compose file. To build this branch instead:
 
 ```bash
@@ -162,11 +161,11 @@ players). Mods raise RAM and disk; back up before adding a large stack. The
 
 |  |  |
 | --- | --- |
-| <img src="assets/icon-legacy.svg" width="38" alt="Legacy icon"> **Verified Legacy installs**<br>Build id, Steam manifest, beta branch and shipping executable must all agree before launch. No silent Enhanced fallback. | <img src="assets/icon-workshop.svg" width="38" alt="Workshop icon"> **Workshop collections + atomic mods** <sup>v1.1</sup><br>Resolve a public collection in author order, hash every pak, stage a new generation, swap `modlist.txt` in one rename. A failed download keeps the old set. |
-| <img src="assets/icon-backup.svg" width="38" alt="Backup icon"> **Backups that are consistent**<br>SQLite's backup API, per-file checksums, a manifest, retention, and an offline restore that writes a safety archive first. | <img src="assets/icon-automation.svg" width="38" alt="Automation icon"> **Player-aware maintenance** <sup>v1.1</sup><br>Scheduled restarts that wait for an empty server, countdown announcements over RCON, deferral deadlines, and one coalesced plan per stop. |
+| <img src="assets/icon-legacy.svg" width="38" alt="Legacy icon"> **Verified Legacy installs**<br>Build id, Steam manifest, beta branch and shipping executable must all agree before launch. No silent Enhanced fallback. | <img src="assets/icon-workshop.svg" width="38" alt="Workshop icon"> **Workshop collections + atomic mods**<br>Resolve a public collection in author order, hash every pak, stage a new generation, swap `modlist.txt` in one rename. A failed download keeps the old set. |
+| <img src="assets/icon-backup.svg" width="38" alt="Backup icon"> **Backups that are consistent**<br>SQLite's backup API, per-file checksums, a manifest, retention, and an offline restore that writes a safety archive first. | <img src="assets/icon-automation.svg" width="38" alt="Automation icon"> **Player-aware maintenance**<br>Scheduled restarts that wait for an empty server, countdown announcements over RCON, deferral deadlines, and one coalesced plan per stop. |
 | <img src="assets/icon-health.svg" width="38" alt="Health icon"> **A health check that means something**<br>`healthy` requires the query port to answer. `docker stop` saves the world and tells you whether it could confirm the save. | <img src="assets/icon-security.svg" width="38" alt="Security icon"> **Non-root, secret-aware, boring logs**<br>The game runs as `PUID:PGID`, capabilities are dropped, secrets are redacted, and every line is timestamped. |
 
-Also included: optional Discord webhook events <sup>v1.1</sup>, crash backoff
+Also included: optional Discord webhook events, crash backoff
 with a hard brake, an update journal that refuses to launch a half-written
 depot, and no Redis, supervisor, web panel, database or external service.
 
@@ -183,10 +182,10 @@ Everything is environment variables. `ADMIN_PASSWORD` is the only required one.
 | `GAME_PORT` / `PINGER_PORT` / `QUERY_PORT` | `7777` / `7778` / `27015` | UDP ports; `PINGER_PORT` must be `GAME_PORT + 1` |
 | `TZ` | `UTC` | IANA timezone for logs, schedules and countdowns |
 | `MOD_IDS` | unset | Ordered Workshop ids; see [Mods](#mods) |
-| `MOD_COLLECTION_ID` | unset | One public Workshop collection <sup>v1.1</sup>; mutually exclusive with `MOD_IDS` |
-| `RESTART_SCHEDULE` | unset | Local `HH:MM` restart times <sup>v1.1</sup> |
-| `MAINTENANCE_PLAYER_POLICY` | `immediate` | `immediate`, `empty` or `defer` <sup>v1.1</sup> |
-| `DISCORD_WEBHOOK_URL` | unset | Optional event webhook <sup>v1.1</sup>; use `DISCORD_WEBHOOK_URL_FILE` for a mounted secret |
+| `MOD_COLLECTION_ID` | unset | One public Workshop collection; mutually exclusive with `MOD_IDS` |
+| `RESTART_SCHEDULE` | unset | Local `HH:MM` restart times |
+| `MAINTENANCE_PLAYER_POLICY` | `immediate` | `immediate`, `empty` or `defer` |
+| `DISCORD_WEBHOOK_URL` | unset | Optional event webhook; use `DISCORD_WEBHOOK_URL_FILE` for a mounted secret |
 | `BACKUP_ENABLED` / `BACKUP_INTERVAL` / `BACKUP_RETENTION` | `true` / `21600` / `7` | Scheduled backups: every 6 h, keep 7 |
 
 Two rules explain the rest:
@@ -368,14 +367,13 @@ Development evidence and the v1.1 design contract live under
 
 ## Project
 
-**Status: v1.1 in review.** The v1.0 runtime is published as `1.0.0` (promoted
-byte-for-byte from `1.0.0-rc.1`) and was exercised against the real Legacy depot
-on a native AMD64 host: install, configuration, Workshop, restart, crash
-recovery, save-on-stop and backup/restore. Three v1.0 acceptance items remain
-open and are not code claims: completing character creation and a reconnect after
-restart, a modded client joining, and a public server-browser listing. The v1.1
-runtime adds collection resolution, maintenance planning and notifications, with
-its own gates in the
+**Status: v1.1 released.** `1.1.0` (promoted byte-for-byte from `1.1.0-rc.1`) is
+the current image and `latest` points at it. It was exercised against the real
+Legacy depot on a native AMD64 host for install, configuration, Workshop,
+restart, crash recovery, save-on-stop and backup/restore. Open acceptance items
+are not code claims: a collection-backed live server joined by a modded Legacy
+client (V2), a real Discord delivery (V5), and a public server-browser listing.
+The v1.0 runtime remains published as `1.0.0`. Gates:
 [release checklist](docs/release-checklist.md#v11-gates). No gate is silently
 promoted to passed.
 

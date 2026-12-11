@@ -3,7 +3,7 @@
 #   cp .env.example .env      # set ADMIN_PASSWORD
 #   docker compose up -d
 #
-# `latest` is the moving release tag. Pin :1.0.0-rc.1 (or a later version) for a
+# `latest` is the moving release tag. Pin :1.1.0 (or a later version) for a
 # reproducible deployment.
 #
 # To build the runtime from source instead:

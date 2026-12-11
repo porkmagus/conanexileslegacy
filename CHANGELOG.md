@@ -3,17 +3,15 @@
 All notable changes to this project are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer.
 
-## Unreleased — 1.1.0
+## 1.1.0 — 2026-12-11
 
-Release target **1.1.0**, candidate **1.1.0-rc.1**. This entry covers the whole
-milestone: Workshop collections, mod diagnostics, one maintenance scheduler,
-optional Discord notifications, and a redesigned landing page. The v1.0 runtime
-is unchanged in behaviour when none of the new options are set.
-
-Nothing here is published yet: the registry carries `latest`, `1.0.0` and
-`1.0.0-rc.1`, all the same digest, and none of them contains this v1.1 runtime.
-Publishing the candidate and promoting it are owner-controlled steps in the
-[release runbook](docs/release-runbook.md).
+Released as `1.1.0`, promoted byte-for-byte from `1.1.0-rc.1`. `latest`, `1.1.0`
+and `1.1.0-rc.1` resolve to
+`sha256:ab88408c762d3f108c1985966ee690847c41ab094e68214541ac3ffab25d5412`;
+`1.0.0` remains the previous stable image. This entry covers the whole milestone:
+Workshop collections, mod diagnostics, one maintenance scheduler, optional Discord
+notifications, and a redesigned landing page. The v1.0 runtime is unchanged in
+behaviour when none of the new options are set.
 
 ### Added
 
@@ -107,8 +105,8 @@ Publishing the candidate and promoting it are owner-controlled steps in the
 - `RESTART_SCHEDULE` has one time list for all selected days.
 - Discord is the only notification transport. There is no bot and no inbound
   command surface.
-- The README describes the features on `main`; the published image is still
-  `1.0.0` until the owner publishes and promotes `1.1.0-rc.1`.
+- The published image is `1.1.0`; the README no longer marks v1.1 features as
+  unreleased.
 
 ## 1.0.0 — 2026-12-11
 
