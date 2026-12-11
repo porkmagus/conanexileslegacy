@@ -11,7 +11,7 @@ with the production Enhanced server untouched and stopped.
 | Host | server3, Ubuntu 26.04, i5-12400 (6C/12T), 14 GiB, 915 GB NVMe |
 | Docker | 29.10.1, Compose v5.8.1 |
 | Stack | project `conan-legacy`, compose file from this repo at commit `2f38633` |
-| Ports | game 7800/udp, pinger 7801/udp, query 27016/udp, RCON 25576/tcp (private) |
+| Ports | game 7800/udp, pinger 7801/udp, query 27016/udp published; RCON 25576/tcp bound but **not** published |
 | Runtime user | `PUID=1000`, `PGID=1000` |
 | TZ | `America/Chicago` |
 | Mods | none for the final state; Pippi `880454836` for the mod test |
@@ -24,9 +24,9 @@ panel or its ports (7777/7778/27015) was read, stopped or changed.
 | Gate | Result | Evidence |
 | --- | --- | --- |
 | G1 fresh anonymous Legacy download | **pass** | build `24269196`, branch `conan-exiles-legacy`, `BetaKey` in the manifest, depot 4 528 535 818 bytes, `ConanSandboxServer-Win64-Shipping.exe` 92 MB, marker matches. `state: installing` 01:51:55 → `steam update verified` 01:52:59 (44 s) |
-| G2 Legacy client connect | **pending owner** | needs a Legacy UE4 client. Server is live at `192.168.4.12:7800`, no join password |
+| G2 Legacy client connect | **pass (connection)** | owner connected from a Legacy client: `PreLogin` → `User [6409b68c…] logged in` → `BaseGameMode.StartLogin` → `Telling client to start Character Creation.`; A2S reported `players=1/20` while connected. Character creation and a reconnect were not exercised |
 | G3 configuration mapping (live) | **pass** | `SERVER_NAME` echoed by A2S as `Legacy Acceptance`; `QUERY_PORT` bound by `SourceServerQueries on port 27016`; `GAME_PORT` in `[URL] Port=7800` and on the command line; `MAX_PLAYERS` verified at 20/20 only after the launch-switch fix; `ADMIN_PASSWORD`/`SERVER_PASSWORD` written and redacted in logs |
-| G4 server-browser listing | **pending owner** | needs a client's browser; the WAN is behind CGNAT, so LAN/direct is the expected path |
+| G4 server-browser listing | **not testable on this host** | WAN ports for this stack are not forwarded, so a public listing cannot appear. The port surface was verified instead: `docker port` publishes 7800/udp, 7801/udp and 27016/udp on `0.0.0.0` and `[::]`; 25576/tcp is deliberately not published; `/proc/net/udp` inside the container shows 7800, 7801 and 27016 bound; the engine logs `Started SourceServerQueries on port 27016` and `Rcon ... on 25576` |
 | G5 real Workshop stack | **mechanics pass**, client join pending | Pippi `880454836`: 26 MB `.pak` downloaded by SteamCMD, hashed into generation `35792eef620d`, referenced from `modlist.txt` as `Z:/conanexiles/.conand/mods/gens/…/Pippi.pak`, server booted to `ready` with `/Game/Mods/Pippi/…` assets loaded |
 | G6 update + restart | **pass** | `conand update --check` → `{"installed":"24269196","available":"24269196","state":"current"}`; a container recreate reused the verified install with no download (`using verified install build=24269196`) and reached `ready` in 63 s |
 | G7 crash / crash loop | **pass (single crash)** | SIGKILL of the tracked game pid → `game process exited code=-9` → `restarting after backoff seconds=15 attempt=1` → `ready`, `crashes=1`; the loop cap itself is unit-tested |
@@ -51,6 +51,24 @@ panel or its ports (7777/7778/27015) was read, stopped or changed.
    to read its own `.sha256` with a raw `PermissionError`. The CLI now drops to
    `PUID:PGID` when started as root, and unreadable archives produce a
    `BackupError` with an actionable hint instead of a traceback.
+
+## Port surface (G4 substitute)
+
+```
+$ docker port conan-legacy-conan-1
+7800/udp -> 0.0.0.0:7800      7801/udp -> 0.0.0.0:7801      27016/udp -> 0.0.0.0:27016
+7800/udp -> [::]:7800          7801/udp -> [::]:7801          27016/udp -> [::]:27016
+
+$ ss -ltnp | grep 25576          # nothing: RCON is not published
+$ docker exec … python3 /proc/net/udp → [7800, 7801, 27016]
+SourceServerQueries:Warning: Started SourceServerQueries on port 27016
+LogRcon:Display: Rcon listen socket starting up using listen port 25576
+```
+
+A public server-browser entry additionally requires those UDP ports to be
+forwarded at the WAN edge; server3 does not have them forwarded, so G4 stays
+open by decision rather than by defect. A client on the LAN can use direct
+connect today.
 
 ## Reproduce
 

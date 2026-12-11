@@ -139,9 +139,9 @@ evidence: `docs/development/acceptance-server3.md`.
 | Gate | Result |
 | --- | --- |
 | G1 fresh anonymous Legacy download | pass — build `24269196`, `BetaKey=conan-exiles-legacy`, 4.53 GB depot, 44 s |
-| G2 Legacy client connect | **pending owner** — server live at `192.168.4.12:7800` |
+| G2 Legacy client connect | pass — owner connected to `192.168.4.12:7800`, log shows login → character creation, A2S 1/20 |
 | G3 live configuration mapping | pass — A2S name, query port, game port, `MaxPlayers` (after fix) |
-| G4 server-browser listing | **pending owner** |
+| G4 server-browser listing | not testable on server3 (WAN ports not forwarded); container port surface verified instead |
 | G5 real Workshop stack | mechanics pass — Pippi `880454836`, generation `35792eef620d`, server ready with the mod loaded; client join pending |
 | G6 update + restart | pass — `update --check` current; recreate reused the verified install, ready in 63 s |
 | G7 crash / crash loop | pass — SIGKILL → `code=-9` → 15 s backoff → ready (`crashes=1`) |
@@ -153,6 +153,7 @@ Three real defects were found and fixed by this run; they are recorded in
 
 ## Remaining release gates
 
-Only G2 (Legacy client direct connect) and G4 (server-browser listing) remain,
-and both need a Legacy client in front of the running acceptance stack. Until
-they are recorded: no tag, no `latest`, no merge to `master`.
+G2 is recorded (connection reached character creation). G4 remains open by
+environment: a public listing needs forwarded UDP ports, which server3 does not
+have. Until G4 is either tested with forwarded ports or explicitly waived: no
+tag, no `latest`, no merge to `master`.
