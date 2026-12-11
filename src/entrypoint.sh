@@ -10,7 +10,7 @@
 #   4. proves the target user can write, then execs the runtime as that user.
 set -euo pipefail
 
-log() { printf '%s INFO  entrypoint: %s\n' "$(date -Iseconds)" "$*"; }
+log() { printf '%s INFO  entrypoint: %s\n' "$(date -Iseconds)" "$*" >&2; }
 fail() {
     local message="$1"
     local code="${2:-78}"
