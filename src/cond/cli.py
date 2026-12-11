@@ -42,6 +42,7 @@ def _drop_privileges(settings: Settings) -> None:
 
     if os.geteuid() != 0 or settings.puid <= 0:
         return
+    target = f"{settings.puid}:{settings.pgid}"
     try:
         os.setgroups([])
         os.setgid(settings.pgid)
@@ -52,13 +53,22 @@ def _drop_privileges(settings: Settings) -> None:
             hint="check PUID/PGID, or run with --user conan",
         ) from None
     os.environ["HOME"] = "/home/conan"
+    print(f"conand: running as uid {target} (dropped from root)", file=sys.stderr)
 
 
 def _settings_and_paths(args: argparse.Namespace) -> tuple[Settings, Paths, Logger]:
+    import os
+
     settings = load_settings()
     _drop_privileges(settings)
     apply_timezone(settings)
     paths = Paths.from_env(settings.instance)
+    if not os.access(paths.root, os.W_OK) and os.geteuid() != 0:
+        raise ConfigError(
+            f"{paths.root} is not writable by uid {os.geteuid()}",
+            hint="the volume must be owned by PUID/PGID; the container entrypoint does this, "
+            "or run with --user root for a read-only diagnosis",
+        )
     log = _log(getattr(args, "log_level", None) or settings.log_level)
     return settings, paths, log
 

@@ -77,6 +77,9 @@ export CONAND_WINE="$work/wine"
 export CONAND_BACKUPS="$work/backups"
 export CONAND_RUN="$work/run"
 mkdir -p "$CONAND_ROOT" "$CONAND_WINE" "$CONAND_BACKUPS" "$CONAND_RUN"
+# conand drops to PUID when started as root, exactly as it does in production;
+# give the scratch tree the ownership a real volume would have.
+chown -R 1000:1000 "$work"
 
 export ADMIN_PASSWORD="integration-secret"
 export SERVER_NAME="Integration Legacy"
@@ -133,7 +136,14 @@ for _ in $(seq 1 150); do
     kill -0 "$serve_pid" 2>/dev/null || break
     sleep 0.2
 done
-check "server launches the verified mock install" grep -q "game process started" "$work/serve.log"
+if ! grep -q "game process started" "$work/serve.log"; then
+    printf 'FAIL server launches the verified mock install\n--- serve.log ---\n'
+    tail -25 "$work/serve.log"
+    fail=$((fail + 1))
+else
+    printf 'ok   server launches the verified mock install\n'
+    pass=$((pass + 1))
+fi
 
 kill -TERM "$serve_pid"
 wait "$serve_pid" || true
