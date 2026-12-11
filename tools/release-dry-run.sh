@@ -27,6 +27,7 @@ trap cleanup EXIT
 
 pass=0
 fail=0
+trap 'printf "FAILED at line %s (exit %s)\n" "$LINENO" "$?" >&2' ERR
 ok() { printf 'ok   %s\n' "$1"; pass=$((pass + 1)); }
 bad() { printf 'FAIL %s\n' "$1"; fail=$((fail + 1)); }
 
