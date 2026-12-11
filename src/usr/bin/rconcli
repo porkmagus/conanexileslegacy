@@ -1,109 +1,64 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
+"""Compatibility wrapper for the old `rconcli` helper.
 
-from rcon.source import Client
-import os
+The supported interface is:
+
+    conand rcon <command ...>
+
+This script keeps the historical upstream form working, so existing operator
+scripts do not break:
+
+    rconcli broadcast --type shutdown --value 15
+    rconcli broadcast --type update --value 1234567
+
+Passwords are read from ``RCON_PASSWORD`` (or the legacy
+``CONANEXILES_Game_RconPlugin_RconPassword``); they are never accepted on the
+command line, where `ps` and container inspect output could leak them.
+"""
+
+from __future__ import annotations
+
 import sys
-from argparse import ArgumentParser
+
+sys.path.insert(0, "/opt/conand")
+
+from cond.cli import main  # noqa: E402
 
 
-class Rconcli:
-    def __init__(self, host='localhost', port=int(os.getenv("CONANEXILES_Game_RconPlugin_RconPort",25575)), pwd=os.getenv("CONANEXILES_Game_RconPlugin_RconPassword")):
-        self._host = host
-        self._port = port
-        self._pwd = pwd
-
-    @property
-    def host(self):
-        return self._host
-
-    @host.setter
-    def host(self, value):
-        self._host = value
-
-    @property
-    def port(self):
-        return self._port
-
-    @port.setter
-    def port(self, value):
-        self._port = value
-
-    @property
-    def pwd(self):
-        return self._pwd
-
-    @pwd.setter
-    def pwd(self, value):
-        self._pwd = value
-
-    def _execute(self, cmd):
-        with Client(self._host, self._port, passwd=self._pwd, timeout=10) as rcon:
-            print(rcon.run(*cmd.split(' ')))
-
-
-class Broadcast(Rconcli):
-    def __init__(self):
-        super().__init__()
-        self._list_msgs = ['shutdown', 'update']
-
-    @property
-    def list_msgs(self):
-        return self._list_msgs
-
-    def _send(self, msg):
-        _cmd = 'broadcast'
-        self._execute("{} {}".format(_cmd, msg))
-
-    def shutdown(self, mins=15):
-        msg = "Server is shutting down in {} minutes.".format(mins)
-        self._send(msg)
-
-    def update(self, ver):
-        msg = "A new game version is available: {}".format(ver)
-        self._send(msg)
-
-
-def main():
-    broadcast= Broadcast()
-
-    parent_parser = ArgumentParser()
-    subparsers = parent_parser.add_subparsers(title='actions',
-                                              dest='command',
-                                              )
-
-    # ADD PARSER
-    parser_broadcast = subparsers.add_parser("broadcast",
-                                             help="Send a broadcast message",
-    )
-
-    parser_broadcast.add_argument("--type",
-                                  help='set broadcast type: shutdown, update',
-                                  dest="broadcast_type",
-                                  choices=(broadcast.list_msgs)
-    )
-
-    parser_broadcast.add_argument("--value",
-                                  dest="broadcast_value",
-                                  help="set broadcast value: shutdown timer in minutes, update version")
-
-    args = parent_parser.parse_args()
-
-    if args.command == 'broadcast':
-        if args.broadcast_type == 'shutdown':
-            try:
-                broadcast.shutdown(args.broadcast_value)
-            except Exception as e:
-                print(e)
-                sys.exit(1)
-        if args.broadcast_type == 'update':
-            try:
-                broadcast.update(args.broadcast_value)
-            except Exception as e:
-                print(e)
-                sys.exit(1)
-
-    sys.exit(0)
+def translate(argv: list[str]) -> list[str]:
+    if not argv or argv[0] != "broadcast":
+        return ["rcon", *argv]
+    kind = None
+    value = None
+    rest = argv[1:]
+    index = 0
+    while index < len(rest):
+        token = rest[index]
+        if token == "--type" and index + 1 < len(rest):
+            kind = rest[index + 1]
+            index += 2
+            continue
+        if token.startswith("--type="):
+            kind = token.split("=", 1)[1]
+            index += 1
+            continue
+        if token == "--value" and index + 1 < len(rest):
+            value = rest[index + 1]
+            index += 2
+            continue
+        if token.startswith("--value="):
+            value = token.split("=", 1)[1]
+            index += 1
+            continue
+        index += 1
+    if kind == "shutdown":
+        message = f"Server is shutting down in {value or '15'} minutes."
+    elif kind == "update":
+        message = f"A new game version is available: {value or 'unknown'}"
+    else:
+        message = " ".join(rest)
+    return ["rcon", "broadcast", message]
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main(translate(sys.argv[1:])))
