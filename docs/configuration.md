@@ -35,7 +35,7 @@ else's gameplay values.
 | `ADMIN_PASSWORD` | — (**required**) | 8+ chars, not a placeholder | In-game admin password |
 | `SERVER_NAME` | `Conan Exiles Legacy` | 1–200 chars | Advertised server name |
 | `SERVER_PASSWORD` | *(empty)* | any string | Join password; empty means open |
-| `MAX_PLAYERS` | `20` | 1–200 | Player cap |
+| `MAX_PLAYERS` | `20` | 1–200 | Player cap. Applied as `-MaxPlayers=` on the launch command; the `Engine.ini` key alone is ignored by this build (verified live) |
 | `SERVER_REGION` | *(unset)* | 0–5 | Server-browser filter: 0 Europe, 1 North America, 2 Asia, 3 Australia, 4 South America, 5 Japan |
 | `GAME_PORT` | `7777` | 1–65534 | Game UDP port; `GAME_PORT+1` is the pinger |
 | `QUERY_PORT` | `27015` | 1–65535 | A2S/UDP query port; must differ from the game port and its neighbour |
@@ -94,13 +94,12 @@ Each convenience variable writes exactly one key. Sources: Funcom's
 ports and file locations, the community
 [server settings reference](https://conanexiles.fandom.com/wiki/Server_Configuration)
 for `ServerSettings.ini` keys, and the working upstream image for the
-`[OnlineSubsystemSteam]` placement used by this Legacy build. Every mapping below
-is covered by unit tests; a live re-confirmation is release gate **G3** in
-[docs/release-checklist.md](release-checklist.md).
+`[OnlineSubsystemSteam]` placement used by this Legacy build. Every mapping below is covered by unit tests, and the ones marked *live* were
+re-confirmed against a real Legacy server during acceptance (G3).
 
 | Variable | File | Section | Key | Type |
 | --- | --- | --- | --- | --- |
-| `SERVER_NAME` | `Engine.ini` | `OnlineSubsystemSteam` | `ServerName` | string |
+| `SERVER_NAME` | `Engine.ini` | `OnlineSubsystemSteam` | `ServerName` | string (**live**: echoed by A2S) |
 | `SERVER_PASSWORD` | `Engine.ini` | `OnlineSubsystemSteam` | `ServerPassword` | string |
 | `SERVER_REGION` | `ServerSettings.ini` | `ServerSettings` | `serverRegion` | integer 0–5 |
 | `ADMIN_PASSWORD` | `ServerSettings.ini` | `ServerSettings` | `AdminPassword` | string |
@@ -109,9 +108,9 @@ is covered by unit tests; a live re-confirmation is release gate **G3** in
 | `XP_MULTIPLIER` | `ServerSettings.ini` | `ServerSettings` | `PlayerXPRateMultiplier` | `%.6f` |
 | `HARVEST_MULTIPLIER` | `ServerSettings.ini` | `ServerSettings` | `HarvestAmountMultiplier` | `%.6f` |
 | `CRAFTING_MULTIPLIER` | `ServerSettings.ini` | `ServerSettings` | `CraftingCostMultiplier` | `%.6f` |
-| `MAX_PLAYERS` | `Engine.ini` | `/Script/Engine.GameSession` | `MaxPlayers` | integer |
+| `MAX_PLAYERS` | `Engine.ini` + launch switch | `/Script/Engine.GameSession` | `MaxPlayers` / `-MaxPlayers=` | integer (**live**: the switch is authoritative) |
 | `GAME_PORT` | `Engine.ini` | `URL` | `Port` | integer |
-| `QUERY_PORT` | `Engine.ini` | `OnlineSubsystemSteam` | `ServerQueryPort` | integer |
+| `QUERY_PORT` | `Engine.ini` | `OnlineSubsystemSteam` | `ServerQueryPort` | integer (**live**: SourceServerQueries bound the port) |
 | `RCON_ENABLED` | `Game.ini` | `RconPlugin` | `RconEnabled` | `1`/`0` |
 | `RCON_PASSWORD` | `Game.ini` | `RconPlugin` | `RconPassword` | string |
 | `RCON_PORT` | `Game.ini` | `RconPlugin` | `RconPort` | integer |

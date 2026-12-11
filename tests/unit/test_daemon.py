@@ -232,6 +232,19 @@ def test_runtime_update_stops_updates_and_relaunches(prepared, make_settings, lo
     stop(daemon, thread)
 
 
+def test_max_players_is_passed_on_the_command_line_only_when_set(prepared, make_settings, log, fake_steam):
+    daemon = build_daemon(prepared, make_settings(), log, fake_steam)
+    daemon.config_result.game_port = 7777
+    daemon.config_result.query_port = 27015
+    assert not any(arg.startswith("-MaxPlayers=") for arg in daemon._game_command())
+
+    daemon = build_daemon(prepared, make_settings(max_players=30), log, fake_steam)
+    daemon.settings.present = frozenset({"MAX_PLAYERS"})
+    daemon.config_result.game_port = 7777
+    daemon.config_result.query_port = 27015
+    assert "-MaxPlayers=30" in daemon._game_command()
+
+
 def test_second_launch_is_refused(prepared, make_settings, log, fake_steam):
     daemon = build_daemon(prepared, make_settings(), log, fake_steam)
     daemon.config_result.game_port = 7777

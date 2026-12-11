@@ -70,11 +70,16 @@ class RconClient:
         deadline = time.monotonic() + self.timeout
         while time.monotonic() < deadline:
             try:
-                response_id, _kind, _body = self._read_packet()
+                response_id, kind, body = self._read_packet()
             except TimeoutError:
                 break
             if response_id == -1:
                 raise RconError("RCON authentication failed")
+            # Conan answers with id 0 and the body "Authenticated."; other
+            # implementations echo the request id. Accept either, instead of
+            # blocking until the timeout on a server that did authenticate.
+            if kind == SERVERDATA_AUTH_RESPONSE and body:
+                return
             if response_id == request_id:
                 return
         raise RconError("RCON authentication timed out")
@@ -89,17 +94,22 @@ class RconClient:
         self._sock.settimeout(min(1.0, self.timeout))
         while time.monotonic() < deadline:
             try:
-                response_id, _kind, body = self._read_packet()
+                response_id, kind, body = self._read_packet()
             except TimeoutError:
                 if chunks:
                     break
                 continue
-            if response_id == request_id:
-                chunks.append(body)
-                # A single response is the common case; keep reading briefly in
-                # case the server split a long reply across packets.
-                if len(body) < 4000:
-                    break
+            if kind != SERVERDATA_RESPONSE_VALUE:
+                continue
+            chunks.append(body)
+            # Conan can answer with the previous request id (the first command
+            # after auth came back with the auth id), so stop on our id or when
+            # the reply looks complete rather than waiting for a match that may
+            # never arrive.
+            if response_id == request_id or len(body) < 4000:
+                break
+        if not chunks:
+            raise RconError(f"no response to RCON command {command.split(' ', 1)[0]!r}")
         return "".join(chunks)
 
     def close(self) -> None:

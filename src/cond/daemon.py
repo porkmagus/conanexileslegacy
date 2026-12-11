@@ -646,6 +646,13 @@ class Daemon:
         ]
         if self.settings.instance:
             argv.append(f"-userdir={self.settings.instance}")
+        if self.settings.is_set("MAX_PLAYERS"):
+            # Verified on a live Legacy server: [/Script/Engine.GameSession]
+            # MaxPlayers in Engine.ini is accepted by the engine but not applied
+            # to the running server (A2S kept reporting 40). The launch switch
+            # is the one that takes effect, so it is passed explicitly whenever
+            # the operator asked for a limit.
+            argv.append(f"-MaxPlayers={self.settings.max_players}")
         return argv
 
     def _launch(self) -> None:
