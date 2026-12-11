@@ -69,7 +69,23 @@ def wait_for(paths: Paths, predicate, timeout: float = 10.0):
     raise AssertionError(f"state never matched; last={last}")
 
 
-def stop(daemon: Daemon, thread: threading.Thread, timeout: float = 10.0) -> None:
+def stop(
+    daemon: Daemon,
+    thread: threading.Thread,
+    timeout: float = 10.0,
+    paths: Paths | None = None,
+) -> None:
+    """Ask the daemon to stop, but only once the fake game is really listening.
+
+    A signal that arrives before the fake has installed its traps kills it
+    outright, which produces a "no save" result for reasons that have nothing to
+    do with the code under test. On a loaded CI runner that race is common.
+    """
+    if paths is not None:
+        ready = paths.saved_dir / "game.db.ready"
+        deadline = time.monotonic() + 5.0
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
     daemon.stop_requested = True
     thread.join(timeout)
     assert not thread.is_alive(), "daemon did not stop"
@@ -89,7 +105,7 @@ def test_happy_path_reaches_ready_and_saves_on_shutdown(prepared, make_settings,
     state = wait_for(prepared, lambda value: value.state == State.READY.value)
     assert state.health_ok is True
     assert state.build == "100"
-    stop(daemon, thread)
+    stop(daemon, thread, paths=prepared)
     final = read_state(prepared)
     assert final is not None and final.state == State.STOPPED.value
     assert (prepared.saved_dir / "game.db").is_file()
@@ -101,7 +117,7 @@ def test_shutdown_reports_when_the_save_cannot_be_confirmed(prepared, make_setti
     daemon = build_daemon(prepared, make_settings(), log, fake_steam)
     thread = start(daemon)
     wait_for(prepared, lambda value: value.state == State.READY.value)
-    stop(daemon, thread)
+    stop(daemon, thread, paths=prepared)
     assert "clean world save could not be confirmed" in read_log(log)
 
 
@@ -110,7 +126,7 @@ def test_signal_escalation_reaches_sigkill(prepared, make_settings, log, fake_st
     daemon = build_daemon(prepared, make_settings(shutdown_timeout=1, stop_escalation_timeout=1), log, fake_steam)
     thread = start(daemon)
     wait_for(prepared, lambda value: value.state == State.READY.value)
-    stop(daemon, thread, timeout=20)
+    stop(daemon, thread, timeout=20, paths=prepared)
     output = read_log(log)
     assert "sending SIGTERM" in output
     assert "SIGKILL" in output
@@ -126,7 +142,7 @@ def test_crash_loop_stops_restarting(prepared, make_settings, log, fake_steam, m
     thread = start(daemon)
     state = wait_for(prepared, lambda value: value.state == State.DEGRADED.value and "crash loop" in value.message)
     assert state.crashes >= 3
-    stop(daemon, thread)
+    stop(daemon, thread, paths=prepared)
     assert "crash loop detected" in read_log(log)
 
 
@@ -138,7 +154,7 @@ def test_health_moves_from_ready_to_degraded_when_the_query_dies(prepared, make_
     querier.ok = False
     state = wait_for(prepared, lambda value: value.state == State.DEGRADED.value, timeout=20)
     assert "query port" in state.message
-    stop(daemon, thread)
+    stop(daemon, thread, paths=prepared)
 
 
 def test_interrupted_update_in_the_journal_is_recovered(prepared, make_settings, log, fake_steam):
@@ -148,7 +164,7 @@ def test_interrupted_update_in_the_journal_is_recovered(prepared, make_settings,
     wait_for(prepared, lambda value: value.state == State.READY.value)
     assert not prepared.update_journal.exists()
     assert "interrupted update recovered" in read_log(log)
-    stop(daemon, thread)
+    stop(daemon, thread, paths=prepared)
 
 
 def test_interrupted_update_with_wrong_build_refuses_to_launch(prepared, make_settings, log, fake_steam):

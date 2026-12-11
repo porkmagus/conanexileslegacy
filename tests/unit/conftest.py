@@ -61,6 +61,8 @@ def on_term(signum, frame):
 
 signal.signal(signal.SIGINT, on_int)
 signal.signal(signal.SIGTERM, on_term)
+if pidfile:
+    pathlib.Path(pidfile + ".ready").write_text("ready")
 print("fake server started", flush=True)
 while True:
     time.sleep(0.05)
@@ -122,6 +124,7 @@ def install_fake_game(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, db_path: 
     monkeypatch.setenv("CONAND_WINE_BIN", str(binary))
     monkeypatch.setenv("FAKE_GAME_MODE", mode)
     monkeypatch.setenv("FAKE_GAME_DB", str(db_path))
+    monkeypatch.setenv("FAKE_GAME_PIDFILE", str(db_path) + ".pid")
     monkeypatch.setenv("XVFB_ENABLED", "false")
     return binary
 
