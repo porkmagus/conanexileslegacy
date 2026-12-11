@@ -13,6 +13,16 @@ human action with a check before it.
 | Decide on Discussions | Settings → Features | Optional. Code of conduct/support questions can live there instead of issues. |
 | Protect `main` | Settings → Branches | Recommended: require the CI checks, no force pushes. |
 | Confirm GHCR namespace | Packages | The first publish creates the package as **private**; making it public is a separate manual step. |
+| Repository About | Settings → General | Paste the description and topics below. |
+| Social preview | Settings → General → Social preview | Upload a 1280×640 image if one exists; GitHub builds a text card otherwise. No asset is shipped with the repository. |
+
+Suggested description:
+
+> Legacy (UE4) Conan Exiles dedicated server for Docker — verified installs, atomic Workshop mods, WAL-safe backups, one container.
+
+Suggested topics:
+
+> `docker` `docker-compose` `conan-exiles` `conan-exiles-legacy` `dedicated-server` `self-hosted` `steamcmd` `wine` `portainer` `game-server`
 
 ## 1. Prepare the version
 

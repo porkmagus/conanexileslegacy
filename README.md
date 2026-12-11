@@ -31,10 +31,7 @@ three UDP ports free. Everything else has a default.
 <!-- portainer-stack:start -->
 ```yaml
 # Conan Exiles Legacy — paste-ready Portainer stack (Docker Standalone only).
-#
-# 1. Portainer -> Stacks -> Add stack -> Web editor. Name the stack, paste this.
-# 2. Open "Environment variables" and add ADMIN_PASSWORD (16+ random characters).
-# 3. Deploy the stack, then open the container log and wait for: state: ready
+# Setup steps are in the repository README, under "Quick start".
 #
 # The image is not published yet. Until it is, use the build-from-repository
 # stack in this folder instead (Stacks -> Repository -> deploy/portainer/stack.build.yml).
@@ -74,8 +71,8 @@ volumes:
 <!-- portainer-stack:end -->
 
 3. Open **Environment variables** and add `ADMIN_PASSWORD` with a long random
-   value (12 characters minimum, 16+ is better). The stack refuses to deploy
-   without it.
+   value: 8 characters is the enforced minimum, 16+ is what you actually want.
+   The stack refuses to deploy without it.
 4. **Deploy the stack.** The first start downloads ~4.5 GB from Steam.
 5. Open the container log and wait for `state: ready` (see [when it is ready](#when-is-it-ready)).
 
@@ -104,6 +101,10 @@ The second `-f` builds the image locally. **Once the image is published, drop it
 ```bash
 docker compose up -d          # pulls ghcr.io/porkmagus/conanexileslegacy:latest
 ```
+
+While the image is unpublished, add the same `-f docker-compose.build.yml` to any
+`docker compose run …` command in this README: `run` creates a new container, so
+it needs the locally built image too. `exec`, `logs`, `stop` and `up` do not.
 
 The first build takes a few minutes; the Steam download is ~4.5 GB; the first
 world boot takes another minute or two. That is the honest timeline — it is not
@@ -146,8 +147,8 @@ In a **Legacy (UE4)** Conan Exiles client: **Direct Connect** to
 
 Measured on the acceptance run ([build `24269196`](docs/development/acceptance-server3.md)),
 one vanilla server, no players. Mods raise both RAM and disk; back up before
-adding a large stack. The depot is ~4.5 GB, not 15–20 GB — earlier drafts of this
-document quoted the Enhanced figure by mistake.
+adding a large stack. The ~4.5 GB figure is this Legacy depot; the 15–20 GB
+numbers quoted elsewhere belong to Enhanced servers and do not apply here.
 
 ## What you get
 
@@ -193,14 +194,14 @@ Two rules explain the rest:
 - **Unset is not empty.** A variable you do not set never touches the INI files,
   so hand-edited settings survive. `MOD_IDS=` (empty) is an explicit request to
   remove managed mods; leaving it out preserves the list.
-- **Only the keys listed above are written.** Everything else in
+- **Only the keys these variables map to are written.** Everything else in
   `ServerSettings.ini`/`Engine.ini` is yours. The upstream
-  `CONANEXILES_<File>_<Section>_<Key>` override still works for every other key.
+  `CONANEXILES_<File>_<Section>_<Key>` override still works for any other key.
 
 A minimal `.env`:
 
 ```dotenv
-ADMIN_PASSWORD=change-me-to-something-long
+ADMIN_PASSWORD=*** long random value>
 SERVER_NAME=Friday Night Exiles
 TZ=America/Chicago
 MAX_PLAYERS=20
@@ -251,7 +252,7 @@ an SSH tunnel, or a private network — never the public internet.
 ## Mods
 
 ```dotenv
-MOD_IDS=880454836,111111111   # load order, comma separated
+MOD_IDS=880454836             # comma separated, in load order
 ```
 
 The ids are downloaded with SteamCMD, verified, and materialised into an
@@ -296,7 +297,7 @@ docker pull ghcr.io/porkmagus/conanexileslegacy:latest && docker compose up -d
 ```bash
 docker compose exec conan conand backup --reason manual
 docker compose exec conan conand backups list
-docker compose exec conan stop
+docker compose stop
 docker compose run --rm conan restore /backups/<archive>.tar.gz --yes
 ```
 
@@ -306,7 +307,7 @@ archive first. Full procedure: [docs/backups-and-restore.md](docs/backups-and-re
 > **Never run `docker compose down -v` on a server you care about.** It deletes
 > the volumes, including the world. `down` without `-v` is safe.
 
-Coming from the upstream Alinmear image or the first version of this fork?
+Coming from the upstream Alinmear image or an earlier release of this project?
 [docs/migration.md](docs/migration.md) covers volume reuse, root-owned volumes and
 the old `conan_*` volume names.
 
@@ -317,7 +318,7 @@ the old `conan_*` volume names.
 | Container exits with code 78 | Configuration. The log lists every bad value; `ADMIN_PASSWORD` is the usual one. |
 | `installing` for a long time | Steam connectivity and disk space. `docker compose exec conan conand status` shows the build being fetched. |
 | `starting` but never `ready` | A mod failing to load, a port conflict, or a very large world. Check the game log tail and `conand status`. |
-| `unhealthy` during a crash | Expected: `degraded` is unhealthy by design. Read the log before restarting; see also orchestrator auto-heal notes. |
+| `unhealthy` during a crash | Expected: `degraded` is unhealthy by design. Read the log first; orchestrator auto-heal is covered in [troubleshooting](docs/troubleshooting.md). |
 | Mods missing after a restart | `MOD_IDS` is set and the list changed, or it was cleared. `conand status` shows the active generation. |
 | Save not confirmed on stop | The server exited before writing. The newest scheduled backup is the fallback; raise `SHUTDOWN_TIMEOUT` if it recurs. |
 
@@ -356,6 +357,9 @@ joining (G5), and a public server-browser listing, which needs forwarded ports
 (G4). Details: [acceptance transcript](docs/development/acceptance-server3.md).
 The image is not published yet.
 
+- **Support:** bug reports and questions belong in the repository's issue tracker.
+  It is currently disabled — enabling it is a repository setting covered in the
+  [release runbook](docs/release-runbook.md); the templates are already in place.
 - **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) — tests first, one subsystem per commit.
 - **Security:** [SECURITY.md](SECURITY.md) — private advisory, not a public issue.
 - **License:** MIT. Original image and configuration mechanism by Paul Steinlechner

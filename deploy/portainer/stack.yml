@@ -1,8 +1,5 @@
 # Conan Exiles Legacy — paste-ready Portainer stack (Docker Standalone only).
-#
-# 1. Portainer -> Stacks -> Add stack -> Web editor. Name the stack, paste this.
-# 2. Open "Environment variables" and add ADMIN_PASSWORD (16+ random characters).
-# 3. Deploy the stack, then open the container log and wait for: state: ready
+# Setup steps are in the repository README, under "Quick start".
 #
 # The image is not published yet. Until it is, use the build-from-repository
 # stack in this folder instead (Stacks -> Repository -> deploy/portainer/stack.build.yml).
