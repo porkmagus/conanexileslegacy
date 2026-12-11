@@ -58,6 +58,9 @@ balancer or an operator actually has: **did the query port answer recently?**
 - `starting` is not healthy. A Wine process that has not loaded the world is
   exactly the failure a healthcheck must catch.
 - `degraded` is not healthy, but the process keeps running so you can inspect it.
+  Note that a manager which auto-heals unhealthy containers (Arcane, Watchtower,
+  a Swarm probe) will restart the container during a crash backoff and reset the
+  crash-loop brake; see `docs/troubleshooting.md`.
 
 ## Failure design
 

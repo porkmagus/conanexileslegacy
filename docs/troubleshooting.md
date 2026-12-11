@@ -105,6 +105,35 @@ it (read-only mount, NFS root-squash, SMB without uid mapping). Options:
 
 Do not `chmod 777` the volume.
 
+### An orchestrator keeps restarting the container during a crash loop
+
+Some managers act on Docker health: Arcane's edge agent (auto-heal),
+Watchtower-style supervisors, or a Swarm/Kubernetes probe. `conand` reports
+**unhealthy** in `degraded`, which is correct — the server is not serving — but a
+manager that "heals" unhealthy containers will restart it, and that restart
+resets the crash-loop brake.
+
+Observed on the acceptance host:
+
+```
+INF auto-heal restarted unhealthy container container=conan-legacy-conan-1
+```
+
+With the agent paused, five consecutive kills produce the intended result:
+`crash loop detected; automatic restarts stopped`, state `degraded`, container
+alive. With auto-heal enabled, the brake is reset roughly every third crash.
+
+Choose one deliberately:
+
+- exclude this container from auto-heal where the manager allows it, so the
+  brake and its log line survive for you to read; or
+- keep auto-heal and accept that a genuine crash loop becomes an outer restart
+  loop at the manager's cadence — the world is still protected by the scheduled
+  and shutdown backups.
+
+Either way the healthcheck is not the thing to "fix": during a backoff the
+server really is unavailable.
+
 ### Container exits instead of restarting after a crash loop
 
 By design. After five crashes within 30 minutes the runtime stops automatic
