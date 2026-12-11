@@ -35,7 +35,7 @@ First executed 2026-12-11 on server3 (native AMD64) as a separate stack on ports
 | G4 ◐ | Server-browser visibility | Server appears in the Legacy browser after a few minutes; pinger port open. Separate from G2 on purpose: direct connect can work while listing does not |
 | G5 ◐ | Known-good Workshop stack | A real Legacy-compatible mod set downloads, activates in order, and the client can join with those mods |
 | G6 ✅ | Update and restart behaviour | Force a build change (or re-run `conand install`): server stops, backs up, updates, verifies, restarts, client rejoins |
-| G7 ✅ | Crash and crash-loop behaviour | `docker kill`/kill the game process: restart with backoff; repeat five times: automation stops, state `degraded`, container alive |
+| G7 ✅ | Crash and crash-loop behaviour | `docker kill`/kill the game process: restart with backoff; repeat five times: automation stops, state `degraded`, container alive. Verified on server3 with the host's auto-healer paused — see the acceptance notes |
 | G8 ✅ | Graceful save verified after restart | `docker stop`, start, load the world: progress made just before the stop is present. Log says `world saved on shutdown` |
 | G9 ✅ | Volume migration and restore | A copy of a real (or realistic) volume starts; a backup taken during play restores on a stopped server; the restored world loads |
 
