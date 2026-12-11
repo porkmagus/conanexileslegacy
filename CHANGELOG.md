@@ -5,9 +5,10 @@ All notable changes to this fork are documented here. Format loosely follows
 
 ## Unreleased — 1.0.0
 
-Release candidate. Native acceptance gates G1–G9 in
-[docs/release-checklist.md](docs/release-checklist.md) are still pending; the
-image is **not** published.
+Release candidate, merged to `master`. Acceptance gates G1–G3 and G5–G9 were
+verified against the real Legacy depot (build `24269196`) on a native AMD64 host;
+G4 (public server-browser listing) is waived pending forwarded UDP ports. The
+image is **not** published and carries no tag.
 
 ### Added
 

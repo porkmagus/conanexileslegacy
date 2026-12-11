@@ -42,6 +42,13 @@ First executed 2026-12-11 on server3 (native AMD64) as a separate stack on ports
 Legend: ✅ verified on server3 · ◐ partly verified or not testable on that host ·
 ⏳ needs the owner's Legacy client.
 
+**Merge status (2026-12-11):** the owner merged PR #2 into `master` at
+`79a8123` with G1–G3 and G5–G9 verified and G2 recorded as a successful
+connection. **G4 was waived for the merge**, not passed: a public browser entry
+needs forwarded UDP ports, which the acceptance host did not have. Tagging and
+publishing an image are still gated on G4 being either tested with forwarded
+ports or explicitly waived in the release notes.
+
 G2 is recorded as a successful connection (client reached character creation);
 completing character creation and reconnecting after a restart is still worth
 doing once. G4 cannot be tested on server3 because its WAN ports are not
