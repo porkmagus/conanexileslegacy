@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Troubleshooting guide
+    url: https://github.com/porkmagus/conanexileslegacy/blob/main/docs/troubleshooting.md
+    about: States, log lines and the most common failures, before you open an issue.
+  - name: Configuration reference
+    url: https://github.com/porkmagus/conanexileslegacy/blob/main/docs/configuration.md
+    about: Every variable, its range and the INI key it writes.

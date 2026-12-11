@@ -36,6 +36,9 @@ HISTORICAL = {
     "docs/development/acceptance-server3.md",
 }
 
+# This file necessarily contains the patterns it searches for.
+SELF = {"tools/check_docs.py"}
+
 LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 EXTERNAL = ("http://", "https://", "mailto:", "#")
 
@@ -100,7 +103,7 @@ def check_identity(errors: list[str]) -> None:
         if path.suffix not in {".md", ".yml", ".yaml", ".py", ".sh", ".toml", ".example", ".txt"}:
             continue
         relative = path.relative_to(ROOT).as_posix()
-        if relative in HISTORICAL:
+        if relative in HISTORICAL or relative in SELF:
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         for pattern, label in patterns:

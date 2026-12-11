@@ -1,0 +1,161 @@
+name: Release candidate
+
+# Builds and publishes one immutable candidate image and records its digest.
+# Nothing here moves `latest`; that is the separate "Promote release" workflow,
+# which retags the *same* digest instead of rebuilding it.
+#
+# Trigger it on purpose: run it manually and type "build", or push a tag that
+# looks like v1.0.0-rc.1.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build, e.g. 1.0.0-rc.1 (no leading v)"
+        required: true
+        type: string
+      confirm:
+        description: 'Type "build" to confirm'
+        required: true
+        type: string
+  push:
+    tags: ["v*-rc.*"]
+
+permissions:
+  contents: read
+
+# One writer at a time for the image namespace, across both release workflows.
+concurrency:
+  group: image-publish
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/porkmagus/conanexileslegacy
+
+jobs:
+  build:
+    name: Build and publish candidate
+    if: github.event_name == 'push' || inputs.confirm == 'build'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment:
+      name: release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve and validate version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            version="${REF_NAME#v}"
+          else
+            version="$INPUT_VERSION"
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'; then
+            echo "::error::'$version' is not a SemVer version"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Refuse to overwrite an existing version tag
+        run: |
+          set -euo pipefail
+          reference="${IMAGE}:${VERSION}"
+          error_file="$(mktemp)"
+          if docker buildx imagetools inspect "$reference" >"$error_file" 2>&1; then
+            echo "::error::$reference already exists. Version tags are immutable; publish a new version."
+            docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' "$reference" || true
+            exit 1
+          fi
+          if grep -qiE 'manifest unknown|not found|name unknown' "$error_file"; then
+            echo "$reference does not exist yet; proceeding"
+            exit 0
+          fi
+          # Anything else (auth, network, registry outage) must stop the run:
+          # pushing blind could silently overwrite a good tag.
+          echo "::error::Cannot determine whether $reference exists; refusing to push."
+          cat "$error_file"
+          exit 1
+
+      - name: Build and push the candidate
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ./src
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            REVISION=${{ github.sha }}
+            CREATED=${{ env.CREATED }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.created=${{ env.CREATED }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Scan the image that was just published (advisory)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ env.VERSION }}
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+          output: trivy.txt
+
+      - name: Record release metadata
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          printf '{"image":"%s","version":"%s","digest":"%s","revision":"%s","created":"%s"}\n' \
+            "$IMAGE" "$VERSION" "$DIGEST" "$REVISION" "$CREATED" > release/candidate.json
+          {
+            echo "### Candidate published"
+            echo
+            echo '```'
+            echo "$IMAGE:$VERSION"
+            echo "$IMAGE@$DIGEST"
+            echo '```'
+            echo
+            echo "Promote this exact digest with the **Promote release** workflow:"
+            echo
+            echo '```'
+            echo "source_version: $VERSION"
+            echo "expected_digest: $DIGEST"
+            echo '```'
+            echo
+            echo "### Vulnerability scan (CRITICAL/HIGH, fixed only)"
+            echo '```'
+            head -40 trivy.txt 2>/dev/null || echo "scan output unavailable"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload release metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-candidate-${{ env.VERSION }}
+          path: release/candidate.json
+          retention-days: 90

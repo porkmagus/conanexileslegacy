@@ -1,0 +1,174 @@
+name: Promote release
+
+# Moves a *tested* candidate digest onto a stable version tag (and optionally
+# `latest`) without rebuilding it. The digest is the identity: if it does not
+# match the one the candidate build recorded, nothing is promoted.
+#
+# Run the candidate workflow first, accept it, then run this with the digest it
+# printed. Both workflows share one concurrency group so they cannot race.
+on:
+  workflow_dispatch:
+    inputs:
+      source_version:
+        description: "Published candidate, e.g. 1.0.0-rc.1"
+        required: true
+        type: string
+      expected_digest:
+        description: "Digest recorded by the candidate build (sha256:…)"
+        required: true
+        type: string
+      target_version:
+        description: "Stable version to create, e.g. 1.0.0 (no prerelease suffix)"
+        required: true
+        type: string
+      publish_latest:
+        description: "Also point `latest` at this digest"
+        required: false
+        type: boolean
+        default: false
+      confirm:
+        description: 'Type "promote" to confirm'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-publish
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/porkmagus/conanexileslegacy
+
+jobs:
+  promote:
+    name: Promote digest to stable
+    if: inputs.confirm == 'promote'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Validate inputs
+        env:
+          SOURCE: ${{ inputs.source_version }}
+          TARGET: ${{ inputs.target_version }}
+          DIGEST: ${{ inputs.expected_digest }}
+        run: |
+          set -euo pipefail
+          semver='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'
+          if ! printf '%s' "$SOURCE" | grep -Eq "$semver"; then
+            echo "::error::source_version '$SOURCE' is not SemVer"; exit 1
+          fi
+          if ! printf '%s' "$TARGET" | grep -Eq "$semver"; then
+            echo "::error::target_version '$TARGET' is not SemVer"; exit 1
+          fi
+          case "$TARGET" in
+            *-*) echo "::error::target_version must be a stable release, not a prerelease"; exit 1 ;;
+          esac
+          if ! printf '%s' "$DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "::error::expected_digest must look like sha256:<64 hex characters>"; exit 1
+          fi
+          echo "SOURCE=$SOURCE" >> "$GITHUB_ENV"
+          echo "TARGET=$TARGET" >> "$GITHUB_ENV"
+          echo "DIGEST=$DIGEST" >> "$GITHUB_ENV"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify the candidate digest
+        run: |
+          set -euo pipefail
+          reference="${IMAGE}:${SOURCE}"
+          actual="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$reference")"
+          if [ "$actual" != "$DIGEST" ]; then
+            echo "::error::$reference resolves to $actual, not the expected $DIGEST."
+            echo "Refusing to promote an image that was not the tested one."
+            exit 1
+          fi
+          echo "$reference resolves to the expected digest"
+
+      - name: Refuse to retag over a different image
+        run: |
+          set -euo pipefail
+          reference="${IMAGE}:${TARGET}"
+          error_file="$(mktemp)"
+          if docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$reference" >"$error_file" 2>&1; then
+            existing="$(head -1 "$error_file")"
+            if [ "$existing" = "$DIGEST" ]; then
+              echo "$reference already points at this digest; nothing to change"
+              echo "ALREADY_PROMOTED=true" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "::error::$reference already exists with digest $existing."
+            echo "Stable tags are immutable; publish a new version instead."
+            exit 1
+          fi
+          if grep -qiE 'manifest unknown|not found|name unknown' "$error_file"; then
+            echo "$reference does not exist yet; promoting"
+            echo "ALREADY_PROMOTED=false" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          echo "::error::Cannot determine whether $reference exists; refusing to promote."
+          cat "$error_file"
+          exit 1
+
+      - name: Promote the digest to the stable tag
+        if: env.ALREADY_PROMOTED != 'true'
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create \
+            --tag "${IMAGE}:${TARGET}" \
+            "${IMAGE}@${DIGEST}"
+          echo "::notice::${IMAGE}:${TARGET} now points at ${DIGEST}"
+
+      - name: Point latest at the same digest
+        if: inputs.publish_latest
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create \
+            --tag "${IMAGE}:latest" \
+            "${IMAGE}@${DIGEST}"
+          echo "::notice::${IMAGE}:latest now points at ${DIGEST}"
+
+      - name: Record the promotion
+        env:
+          PUBLISH_LATEST: ${{ inputs.publish_latest }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          printf '{"image":"%s","source_version":"%s","target_version":"%s","digest":"%s","latest":%s,"promoted_at":"%s"}\n' \
+            "$IMAGE" "$SOURCE" "$TARGET" "$DIGEST" \
+            "$PUBLISH_LATEST" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > release/promotion.json
+          {
+            echo "### Promoted"
+            echo
+            echo '```'
+            echo "$IMAGE:$TARGET  ->  $DIGEST"
+            if [ "$PUBLISH_LATEST" = "true" ]; then
+              echo "$IMAGE:latest    ->  $DIGEST"
+            fi
+            echo '```'
+            echo
+            echo "The image labels still record the version it was *built* as ($SOURCE)."
+            echo "That is intentional: the tag records the release decision, the label"
+            echo "records the build. Note the mapping in the release notes."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload promotion metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: promotion-${{ env.TARGET }}
+          path: release/promotion.json
+          retention-days: 365

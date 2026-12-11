@@ -29,7 +29,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install linters
-        run: python -m pip install --disable-pip-version-check ruff
+        run: python -m pip install --disable-pip-version-check ruff pyyaml
 
       - name: Ruff
         run: ruff check src tests
@@ -59,6 +59,9 @@ jobs:
 
       - name: Documentation links, identity and Portainer embed
         run: python3 tools/check_docs.py
+
+      - name: Workflow structure
+        run: python3 tools/check_workflows.py
 
       - name: No secrets or build output committed
         run: |
@@ -157,6 +160,18 @@ jobs:
         uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-results.sarif
+
+  release-logic:
+    name: Release promotion dry run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Promotion mechanics against a local registry
+        run: ./tools/release-dry-run.sh
 
   compose-smoke:
     name: Entrypoint and compose smoke test

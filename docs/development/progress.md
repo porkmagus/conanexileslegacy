@@ -131,6 +131,16 @@ that preserves file modes.
 - Mod compatibility cannot be proven by SteamCMD; only presence/integrity is.
 - ARM, Windows and Enhanced clients: out of scope.
 
+## Independent launch (2026-12-11)
+
+The project left its upstream fork and became `porkmagus/conanexileslegacy` on
+`main`. Beyond the rename, this phase was about deployment ergonomics and release
+correctness: a prebuilt-first compose file with a build overlay, a paste-only
+Portainer stack, a rewritten README, digest-based release promotion, and three
+new CI checks (deployment, documentation, workflows) plus a local-registry dry run
+of the promotion logic. Evidence and the benchmark gap analysis:
+`docs/development/launch-readiness.md`.
+
 ## Acceptance run (server3, 2026-12-11)
 
 Executed on a native AMD64 host against the real Steam depot. Full transcript and

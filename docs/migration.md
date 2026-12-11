@@ -3,9 +3,57 @@
 Three migrations are covered:
 
 1. from the upstream image (`alinmear/docker-conanexiles`),
-2. from the first version of this fork (`fix/legacy-runtime` / `master` before
-   1.0.0),
+2. from the first version of this fork (before the 1.0.0 rename),
 3. from a server that ran as root to this non-root runtime.
+
+## 2026-12 rename: repository, branch, image and volumes
+
+The project left the fork and became `porkmagus/conanexileslegacy` on `main`. If
+you deployed from an earlier checkout:
+
+| Before | Now |
+| --- | --- |
+| repo `porkmagus/docker-conanexileslegacy` | `porkmagus/conanexileslegacy` (the old URL redirects) |
+| branch `master` | `main` |
+| image `conanexileslegacy:local` (built) | `ghcr.io/porkmagus/conanexileslegacy` (published) or the build overlay |
+| root compose built locally | root compose pulls the image; `docker-compose.build.yml` builds |
+| Portainer example volumes `conan_data` / `conan_wine` / `conan_backups` | `legacy_data` / `legacy_wine` / `legacy_backups` |
+
+**Volumes are the only part that can bite you.** The canonical compose file pins
+`name: conanexileslegacy`, so a CLI deployment has always produced
+`conanexileslegacy_legacy_*` volumes — those keep working if you rename your clone
+directory. The earlier Portainer example used `conan_*` names prefixed with the
+stack name instead.
+
+If your world lives in the old Portainer volumes, either:
+
+1. **Reuse them explicitly** — add to your stack (do not run both stacks at once):
+
+   ```yaml
+   volumes:
+     legacy_data:
+       external: true
+       name: <stack>_conan_data
+     legacy_wine:
+       external: true
+       name: <stack>_conan_wine
+     legacy_backups:
+       external: true
+       name: <stack>_conan_backups
+   ```
+
+2. **Copy them once**, with the old container stopped:
+
+   ```bash
+   docker volume create conanexileslegacy_legacy_data
+   docker run --rm      -v <stack>_conan_data:/from -v conanexileslegacy_legacy_data:/to      alpine sh -c 'cd /from && cp -a . /to/'
+   ```
+
+   Repeat for the Wine prefix and backups. Keep the originals until the new stack
+   has run for a few days.
+
+Anything that compares volume names or paths (backup tooling, your own scripts)
+needs the same update.
 
 **Do all of this on a copy first.** The procedure below never touches the
 production server; cloning a volume is cheap compared to losing a world.

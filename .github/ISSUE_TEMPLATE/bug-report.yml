@@ -1,0 +1,84 @@
+name: Bug report
+description: Something in the container, runtime or docs is wrong.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Before filing, please read the logs with
+        `docker compose logs --tail 200 conan` and run
+        `docker compose exec conan conand status --json`.
+
+        **Redact secrets.** Never paste `ADMIN_PASSWORD`, `RCON_PASSWORD` or a
+        full `.env`. The runtime redacts its own log lines, but your compose file
+        and shell history do not.
+  - type: input
+    id: image
+    attributes:
+      label: Image version or digest
+      description: The tag you run, or the digest from `docker image inspect`.
+      placeholder: "ghcr.io/porkmagus/conanexileslegacy:1.0.0-rc.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: How is it deployed?
+      options:
+        - Docker Compose (CLI)
+        - Portainer stack (Web editor)
+        - Portainer stack (Repository)
+        - docker run
+        - Something else (explain below)
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Host and architecture
+      placeholder: "Ubuntu 24.04, AMD64, 6 cores, 16 GB RAM, Docker 29.x"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you expected, and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: state
+    attributes:
+      label: Runtime state
+      description: Output of `docker compose exec conan conand status --json` (it contains no secrets).
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: The last lines around the failure. Remove passwords and player identifiers.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration that differs from the defaults
+      description: Variable names and non-secret values only. Say "defaults" if nothing was changed.
+      placeholder: |
+        GAME_PORT=7800
+        MOD_IDS=880454836
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: I removed passwords and player-identifying data from this report.
+          required: true
+        - label: I am running the Legacy server, not Enhanced, and this is a Legacy-issue.
+          required: true

@@ -1,0 +1,42 @@
+# Documentation map
+
+Start from the question you have, not from the file tree.
+
+## I want to…
+
+| Task | Read |
+| --- | --- |
+| Install it for the first time | [README quick start](../README.md#quick-start) |
+| Understand every setting | [configuration.md](configuration.md) |
+| Add or change Workshop mods | [mods.md](mods.md) |
+| Back up a world, or restore one | [backups-and-restore.md](backups-and-restore.md) |
+| Move an existing server onto this image | [migration.md](migration.md) |
+| Fix something that is broken | [troubleshooting.md](troubleshooting.md) |
+| Harden a public deployment | [security.md](security.md) |
+| Understand how the container works | [architecture.md](architecture.md) |
+| Cut a release | [release-runbook.md](release-runbook.md) · [release-checklist.md](release-checklist.md) |
+| See what was tested and what was not | [development/acceptance-server3.md](development/acceptance-server3.md) |
+| Contribute | [../CONTRIBUTING.md](../CONTRIBUTING.md) |
+
+## The four things worth knowing before anything else
+
+1. **This is the Legacy (UE4) server.** Enhanced clients cannot join. The
+   container refuses to install the public branch rather than quietly giving you
+   the wrong game.
+2. **`ADMIN_PASSWORD` is the only required setting.** Everything else has a
+   working default.
+3. **`healthy` means the world loaded**, not that a process exists — the health
+   check asks the game's own query port.
+4. **`docker compose down -v` deletes your world.** Use `down` without `-v`, and
+   keep the archives from `/backups` somewhere else.
+
+## Reference
+
+| File | Contents |
+| --- | --- |
+| [configuration.md](configuration.md) | Variables, ranges, INI mapping, precedence |
+| [architecture.md](architecture.md) | State machine, locks, failure design, module map |
+| [security.md](security.md) | Threat model, secrets, RCON, hardening, supply chain |
+| [development/progress.md](development/progress.md) | Build history and decisions |
+| [development/launch-readiness.md](development/launch-readiness.md) | Independent-launch audit: changes, gap analysis, evidence |
+| [development/acceptance-server3.md](development/acceptance-server3.md) | Native acceptance transcript (historical) |

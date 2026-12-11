@@ -13,9 +13,12 @@
 
 ```bash
 python3.12 -m venv .venv
-.venv/bin/pip install pytest ruff
+.venv/bin/pip install pytest ruff pyyaml
 .venv/bin/python -m pytest -q          # unit suite, no Docker needed
-ruff check src tests
+ruff check src tests tools
+python3 tools/check_docs.py            # links, identity, README/Portainer equality
+python3 tools/check_workflows.py       # no input interpolation into shell, permissions
+./tools/check_compose.sh               # every stack, custom ports, RCON not published
 ```
 
 Building and testing the image (Linux AMD64 or an emulated builder):
@@ -26,11 +29,10 @@ docker run --rm --platform linux/amd64 --entrypoint bash \
   -v "$PWD/tests:/tests:ro" conanexileslegacy:test /tests/integration/run.sh
 ```
 
-Compose validation:
+Release-promotion logic (uses a throwaway local registry, publishes nothing):
 
 ```bash
-cp .env.example .env
-docker compose config --quiet
+./tools/release-dry-run.sh
 ```
 
 ## Layout
@@ -43,7 +45,9 @@ docker compose config --quiet
 | `tests/unit/` | pytest suite with fakes for Steam, the game and RCON |
 | `tests/integration/` | container-level checks and mocks |
 | `docs/` | operator and developer documentation |
-| `examples/` | compose variants, including `unsupported/` |
+| `deploy/portainer/` | paste-ready Portainer stacks (prebuilt and build-from-repo) |
+| `examples/` | advanced compose variants, including `unsupported/` |
+| `tools/` | deployment, documentation, workflow and release-logic checks |
 
 ## Style
 
@@ -61,7 +65,10 @@ docker compose config --quiet
   `docs:`, `docker:`.
 - The PR description must list the commands you ran and their real output. "Tests
   pass" without a command is not evidence.
-- Do not merge to `master` without review. Do not force-push a shared branch.
+- Branches target `main`. Do not merge without review. Do not force-push a shared
+  branch.
+- Releases are cut by the maintainer with `docs/release-runbook.md`; a PR never
+  publishes an image or moves a tag.
 - If you touch the shutdown path, the update path or the restore path, say what
   happens when the container dies halfway through — and test it.
 
