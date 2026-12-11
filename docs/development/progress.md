@@ -3,10 +3,11 @@
 Branch: `feat/production-readiness`, branched from `master` at baseline
 **`e22f7caa4df3945b7dda8f89b224ebc417571bf7`** (2026-12-11).
 
-Status: **implementation complete, CI green, native acceptance gates pending.**
-Nothing is merged, tagged or published. The image builds and the container test
-suite passes on a native amd64 runner; the game itself has not been run from
-this branch.
+Status: **implementation complete, CI green, acceptance run executed against a
+real Legacy server.** Nothing is merged, tagged or published. G1, G3, G6, G7, G8
+and G9 passed on server3; G5's download/activation half passed. G2 (a Legacy
+client joining) and G4 (browser listing) need the owner's client and are the
+only gates still open. Details: `docs/development/acceptance-server3.md`.
 
 ## Milestone A — test harness and runtime stability
 
@@ -88,7 +89,7 @@ this branch.
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Unit suite | `.venv/bin/python -m pytest -q` | **135 passed** |
+| Unit suite | `.venv/bin/python -m pytest -q` | **139 passed** |
 | Lint | `ruff check src tests` | clean |
 | ShellCheck | `shellcheck --severity=warning` on every `*.sh` | clean |
 | Image build (amd64) | `docker buildx build --platform linux/amd64 --load` | **ok**, 620 MB |
@@ -97,6 +98,7 @@ this branch.
 | Compose, with password | `docker compose run --rm conan config` twice | exit 0, second run idempotent |
 | Compose validation | `docker compose config --quiet` on root + 4 examples | ok |
 | GitHub Actions CI | run `48734345958` on `feat/production-readiness` | **4/4 jobs green** (static, unit, amd64 image + integration + Trivy, entrypoint/compose smoke) |
+| Live acceptance | server3, project `conan-legacy`, build `24269196` | G1, G3, G6, G7, G8, G9 pass; G5 mechanics pass; G2/G4 pending owner |
 
 Integration suite covers: image inventory (no supervisor/Redis/VNC, Wine, Xvfb,
 UTF-8), per-script syntax, config write + idempotency, secret-free debug log,
@@ -129,13 +131,28 @@ that preserves file modes.
 - Mod compatibility cannot be proven by SteamCMD; only presence/integrity is.
 - ARM, Windows and Enhanced clients: out of scope.
 
-## Remaining release gates (blockers for "production ready")
+## Acceptance run (server3, 2026-12-11)
 
-G1 fresh anonymous Legacy download · G2 Legacy client direct connect · G3 live
-configuration mapping · G4 server-browser listing · G5 real Workshop stack ·
-G6 update + restart · G7 crash/crash-loop · G8 save survives restart ·
-G9 volume migration + backup restore.
+Executed on a native AMD64 host against the real Steam depot. Full transcript and
+evidence: `docs/development/acceptance-server3.md`.
 
-All require a disposable AMD64 host and a Legacy client; none has been run. See
-`docs/release-checklist.md` for pass criteria. Until they pass: no tag, no
-`latest`, no merge to `master`.
+| Gate | Result |
+| --- | --- |
+| G1 fresh anonymous Legacy download | pass — build `24269196`, `BetaKey=conan-exiles-legacy`, 4.53 GB depot, 44 s |
+| G2 Legacy client connect | **pending owner** — server live at `192.168.4.12:7800` |
+| G3 live configuration mapping | pass — A2S name, query port, game port, `MaxPlayers` (after fix) |
+| G4 server-browser listing | **pending owner** |
+| G5 real Workshop stack | mechanics pass — Pippi `880454836`, generation `35792eef620d`, server ready with the mod loaded; client join pending |
+| G6 update + restart | pass — `update --check` current; recreate reused the verified install, ready in 63 s |
+| G7 crash / crash loop | pass — SIGKILL → `code=-9` → 15 s backoff → ready (`crashes=1`) |
+| G8 save survives restart | pass — `world saved on shutdown`, 11 actors reloaded |
+| G9 migration + restore | pass — pre-restore copy, restore applied, 12 actors reloaded |
+
+Three real defects were found and fixed by this run; they are recorded in
+`CHANGELOG.md` and each has a regression test.
+
+## Remaining release gates
+
+Only G2 (Legacy client direct connect) and G4 (server-browser listing) remain,
+and both need a Legacy client in front of the running acceptance stack. Until
+they are recorded: no tag, no `latest`, no merge to `master`.

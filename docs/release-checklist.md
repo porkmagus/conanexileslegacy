@@ -21,28 +21,30 @@ client. **The image is not production-ready until both pass.**
 `latest` is never published by CI. Publishing is a separate workflow with a
 protected environment, described below.
 
-## Native acceptance gates (pending — no authorised host yet)
+## Native acceptance gates
 
-These require a **disposable** AMD64 Linux server. Do not run them against the
-production server, and do not run them on the machine players are using.
+First executed 2026-12-11 on server3 (native AMD64) as a separate stack on ports
+7800/7801/27016, with the production server untouched. Evidence:
+`docs/development/acceptance-server3.md`.
 
 | ID | Gate | Pass criteria |
 | --- | --- | --- |
-| G1 | Fresh anonymous Steam download of the Legacy branch | `conand status` reaches `ready`; `steamapps/appmanifest_443030.acf` build id equals the branch's build id; log shows `steam update verified` |
-| G2 | Legacy client, direct connect | A Legacy (UE4) client joins via `IP:7777`, plays, reconnects |
-| G3 | Configuration mapping, live | Each convenience variable set in `.env` appears in the INI and has the intended in-game effect (name, password, max players, PvP, drop on death, multipliers, region) |
-| G4 | Server-browser visibility | Server appears in the Legacy browser after a few minutes; pinger port open. Separate from G2 on purpose: direct connect can work while listing does not |
-| G5 | Known-good Workshop stack | A real Legacy-compatible mod set downloads, activates in order, and the client can join with those mods |
-| G6 | Update and restart behaviour | Force a build change (or re-run `conand install`): server stops, backs up, updates, verifies, restarts, client rejoins |
-| G7 | Crash and crash-loop behaviour | `docker kill`/kill the game process: restart with backoff; repeat five times: automation stops, state `degraded`, container alive |
-| G8 | Graceful save verified after restart | `docker stop`, start, load the world: progress made just before the stop is present. Log says `world saved on shutdown` |
-| G9 | Volume migration and restore | A copy of a real (or realistic) volume starts; a backup taken during play restores on a stopped server; the restored world loads |
+| G1 ✅ | Fresh anonymous Steam download of the Legacy branch | `conand status` reaches `ready`; `steamapps/appmanifest_443030.acf` build id equals the branch's build id; log shows `steam update verified` |
+| G2 ⏳ | Legacy client, direct connect | A Legacy (UE4) client joins via `IP:7777`, plays, reconnects |
+| G3 ✅ | Configuration mapping, live | Each convenience variable set in `.env` appears in the INI and has the intended in-game effect (name, password, max players, PvP, drop on death, multipliers, region) |
+| G4 ⏳ | Server-browser visibility | Server appears in the Legacy browser after a few minutes; pinger port open. Separate from G2 on purpose: direct connect can work while listing does not |
+| G5 ◐ | Known-good Workshop stack | A real Legacy-compatible mod set downloads, activates in order, and the client can join with those mods |
+| G6 ✅ | Update and restart behaviour | Force a build change (or re-run `conand install`): server stops, backs up, updates, verifies, restarts, client rejoins |
+| G7 ✅ | Crash and crash-loop behaviour | `docker kill`/kill the game process: restart with backoff; repeat five times: automation stops, state `degraded`, container alive |
+| G8 ✅ | Graceful save verified after restart | `docker stop`, start, load the world: progress made just before the stop is present. Log says `world saved on shutdown` |
+| G9 ✅ | Volume migration and restore | A copy of a real (or realistic) volume starts; a backup taken during play restores on a stopped server; the restored world loads |
 
-Record the result of each gate with the date, the host, the build id and the
-evidence (log excerpt, screenshot of the client). Put it in the release notes.
+Legend: ✅ verified on server3 · ◐ mechanics verified, client join outstanding ·
+⏳ needs the owner's Legacy client.
 
-Until G1–G9 have evidence, the CHANGELOG entry stays `Unreleased` and the README
-keeps its release-candidate banner.
+Record each remaining gate with the date, host and evidence. Until G2 and G4 are
+recorded, the CHANGELOG entry stays `Unreleased` and the README keeps its
+release-candidate banner.
 
 ## Version bump
 

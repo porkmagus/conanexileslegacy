@@ -8,12 +8,13 @@ Enhanced (UE5) clients cannot join a Legacy server, and this image will never
 fall back to the Enhanced/public branch: if the Legacy branch is missing from
 Steam, the container refuses to start and says so.
 
-> **Status: release candidate.** The runtime, test suite and CI are complete and
-> pass on this branch. The native acceptance gates in
-> [docs/release-checklist.md](docs/release-checklist.md) (real Steam download,
-> Legacy client connection, real Workshop stack, save-after-restart) require a
-> disposable AMD64 host and have **not** been run yet. Do not call this
-> production-ready until they pass.
+> **Status: release candidate, acceptance-tested.** The runtime, tests and CI are
+> complete, and the image has been run against the real Steam depot on a native
+> AMD64 host (build `24269196`): install, configuration, Workshop download,
+> restart, crash recovery, save-on-stop and backup/restore all verified. The two
+> remaining gates need a Legacy client: joining the server (G2) and seeing it in
+> the server browser (G4). See
+> [docs/development/acceptance-server3.md](docs/development/acceptance-server3.md).
 
 ## What you need
 

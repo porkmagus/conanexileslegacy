@@ -70,6 +70,17 @@ image is **not** published.
 
 ### Fixed
 
+- **RCON works against the real plugin.** Conan replies to `SERVERDATA_AUTH` with
+  id 0 and the body `Authenticated.`, and answers commands as type 2 using the
+  auth id; the client expected an echoed id and type 0, so a working session
+  looked like a timeout.
+- **`MAX_PLAYERS` is actually applied.** `[/Script/Engine.GameSession] MaxPlayers`
+  in `Engine.ini` is parsed but not honoured by this build; `-MaxPlayers=` on the
+  launch command is authoritative and is now passed when the variable is set.
+- **Operator CLI commands run as the service user.** `docker compose exec` starts
+  as root, so a backup was root-owned and the restore path (running as PUID)
+  could not read its own sidecar; the CLI now drops to PUID/PGID first, and an
+  unreadable archive raises a `BackupError` with a hint instead of a traceback.
 - `app_info_print` parsing no longer greps for the first `buildid` in the output;
   it parses the KeyValues tree and fails on a missing branch or malformed value.
 - Backup filenames no longer collide: each archive is unique and never replaces a
