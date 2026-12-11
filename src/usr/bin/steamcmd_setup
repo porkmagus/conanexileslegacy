@@ -1,13 +1,10 @@
-#!/bin/sh
-
-get_steamcmd_wine() {
-    wget https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip -O /tmp/steamcmd.zip
-    unzip /tmp/steamcmd.zip -d /steamcmd
-}
-
-get_steamcmd_linux() {
-    wget -qO- http://media.steampowered.com/installer/steamcmd_linux.tar.gz | tar -v -C /steamcmd -zx
-}
-
-[ ! -d /steamcmd ] && mkdir -p /steamcmd
-[ ! -f /steamcmd/steamcmd.sh ] && get_steamcmd_linux
+#!/bin/bash
+set -euo pipefail
+mkdir -p /steamcmd
+if [[ ! -x /steamcmd/steamcmd.sh ]]; then
+    tmp=$(mktemp)
+    trap 'rm -f "$tmp"' EXIT
+    curl --fail --location --retry 3 https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz -o "$tmp"
+    tar -xzf "$tmp" -C /steamcmd
+fi
+test -x /steamcmd/steamcmd.sh

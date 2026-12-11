@@ -1,5 +1,7 @@
+@ShutdownOnFailedCommand 1
+@NoPromptForPassword 1
 @sSteamCmdForcePlatformType windows
-login anonymous
 force_install_dir /conanexiles
-app_update 443030 validate
+login anonymous
+app_update 443030 -beta conan-exiles-legacy validate
 quit

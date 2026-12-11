@@ -1,12 +1,12 @@
-FROM ubuntu:18.04
+FROM ubuntu:24.04
 
 LABEL maintainer="Paul Steinlechner"
 
 ENV TIMEZONE=Europe/Vienna \
     DEBIAN_FRONTEND=noninteractive \
     CONANEXILES_MASTERSERVER=1 \
-    CONANEXILES_Game_RconPlugin_RconEnabled=1 \
-    CONANEXILES_Game_RconPlugin_RconPassword=Password \
+    CONANEXILES_Game_RconPlugin_RconEnabled=0 \
+    CONANEXILES_Game_RconPlugin_RconPassword= \
     CONANEXILES_Game_RconPlugin_RconPort=25575 \
     CONANEXILES_Game_RconPlugin_RconMaxKarma=60 \
     CONANEXILES_Engine_Core.Log_LogStreaming=Warning \
@@ -14,31 +14,14 @@ ENV TIMEZONE=Europe/Vienna \
     CONANEXILES_Engine_Core.Log_LoglevelActorContainer=Warning \
     CONANEXILES_Game_/Script/ConanSandbox.ConanGameMode_PeriodicBackupInterval=900
 
-RUN apt-get update \
-    && apt-get install -y crudini python3-pip redis-tools software-properties-common supervisor unzip curl xvfb wget rsync net-tools \
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
-
 RUN dpkg --add-architecture i386 \
-    && curl https://dl.winehq.org/wine-builds/winehq.key | apt-key add - \
-    && apt-add-repository 'https://dl.winehq.org/wine-builds/ubuntu/' \
-    && apt-add-repository ppa:cybermax-dexter/sdl2-backport \
     && apt-get update \
-    && apt-get install --install-recommends --assume-yes winehq-devel \
-    && pip3 install python-valve \
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+    && apt-get install -y --no-install-recommends ca-certificates crudini python3 python3-rcon redis-tools supervisor unzip curl xvfb xauth wget rsync net-tools wine wine64 wine32:i386 lib32gcc-s1 lib32stdc++6 fonts-wine x11vnc strace cabextract procps tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -s /usr/bin/wine /usr/local/bin/wine64
 
-# Install winetricks
-ADD https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks /usr/bin/winetricks
-RUN chmod +x /usr/bin/winetricks
-
-RUN apt-get update \
-    && apt-get install -y x11vnc strace cabextract \
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
-
-COPY . ./
+WORKDIR /
+COPY . /
 
 RUN ln -snf /usr/share/zoneinfo/$TIMEZONE /etc/localtime \
     && echo $TIMEZONE > /etc/timezone \
@@ -46,9 +29,9 @@ RUN ln -snf /usr/share/zoneinfo/$TIMEZONE /etc/localtime \
     && cd /usr/bin/ \
     && chmod +x conanexiles_controller rconcli steamcmd_setup
 
-EXPOSE 7777/udp 25575 27015/udp 27016/udp 37015/udp 37016/udp 5900
+EXPOSE 7777/udp 7778/udp 27015/udp 25575/tcp
 
 VOLUME ["/conanexiles"]
 
 ENTRYPOINT ["/entrypoint.sh"]
-CMD ["supervisord"]
+CMD ["supervisord", "-c", "/etc/supervisor/supervisord.conf"]
