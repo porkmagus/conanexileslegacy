@@ -5,10 +5,17 @@ Everything that touches SteamCMD goes through :class:`SteamClient`, which
 * serialises calls with a file lock (two SteamCMD runs at once corrupt a depot),
 * bounds every call with a timeout and kills the whole process group on
   expiry,
+* streams the child's output while it runs, so a long transfer produces live
+  progress instead of a silent four-minute gap, and a shutdown request is
+  honoured during a first install instead of after it,
 * verifies the *result* (manifest build id, executable, workshop files)
   instead of trusting the exit code, because SteamCMD returns 0 for several
   failure paths,
 * never falls back to the public (Enhanced) branch.
+
+Progress is *reported*, never invented: byte counts and percentages come from
+SteamCMD's own counters, and when the batch output does not say which item is
+transferring the reporter says ``batch running`` instead of guessing.
 """
 
 from __future__ import annotations
@@ -16,16 +23,18 @@ from __future__ import annotations
 import os
 import re
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import APP_ID, BRANCH, WORKSHOP_APP_ID
 from .envcfg import Settings
-from .errors import SteamError, VerificationError
-from .fsutil import file_lock, run_command
+from .errors import Interrupted, SteamError, VerificationError
+from .fsutil import file_lock, run_command, run_command_stream
 from .kv import KVError, app_manifest, branch_buildid, parse
 from .log import Logger
 from .paths import Paths
+from .progress import StartupProgress, SteamEvent
 
 INSTALL_SCRIPT_TEMPLATE = """\
 @ShutdownOnFailedCommand 1
@@ -55,11 +64,59 @@ _FAILURE_MARKERS = (
     "Invalid platform",
 )
 
+# SteamCMD's own transfer counters. Both halves are required before a
+# percentage is printed: a numerator without a denominator proves nothing.
+_PROGRESS_RE = re.compile(r"progress:\s*([0-9]+(?:\.[0-9]+)?)\s*\(\s*([0-9,]+)\s*/\s*([0-9,]+)\s*\)")
+_ITEM_START_RE = re.compile(r"Downloading item (\d{1,20})")
+_ITEM_DONE_RE = re.compile(r"Success\.\s*Downloaded item (\d{1,20})")
+_APP_DONE_RE = re.compile(r"fully installed", re.IGNORECASE)
+
 
 @dataclass
 class AppInfo:
     available_build: str
     branches: tuple[str, ...]
+
+
+def parse_event(line: str) -> SteamEvent | None:
+    """Translate one SteamCMD output line into a progress event.
+
+    Returns ``None`` for the overwhelming majority of lines: banners, depot
+    chatter and per-file logs are not progress.
+    """
+    if not line:
+        return None
+    match = _PROGRESS_RE.search(line)
+    if match:
+        percent_text, done_text, total_text = match.groups()
+        try:
+            done = int(done_text.replace(",", ""))
+            total = int(total_text.replace(",", ""))
+        except ValueError:  # pragma: no cover - the regex already guarantees digits
+            return None
+        if total <= 0:
+            # No denominator means no percentage and no ETA. Report the byte
+            # count only; ``percent`` stays None so nothing is fabricated.
+            return SteamEvent("app-progress", bytes_done=done)
+        try:
+            percent = float(percent_text)
+        except ValueError:  # pragma: no cover - defensive
+            percent = None
+        return SteamEvent(
+            "app-progress",
+            percent=percent,
+            bytes_done=done,
+            bytes_total=total,
+        )
+    match = _ITEM_START_RE.search(line)
+    if match:
+        return SteamEvent("item-start", item_id=int(match.group(1)))
+    match = _ITEM_DONE_RE.search(line)
+    if match:
+        return SteamEvent("item-done", item_id=int(match.group(1)))
+    if _APP_DONE_RE.search(line):
+        return SteamEvent("app-done", detail=line.strip())
+    return None
 
 
 class SteamClient:
@@ -71,6 +128,8 @@ class SteamClient:
         *,
         binary: str | None = None,
         install_dir: Path | None = None,
+        reporter: StartupProgress | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> None:
         import os
 
@@ -80,39 +139,97 @@ class SteamClient:
         self.binary = binary or os.environ.get("CONAND_STEAMCMD_BIN") or "/opt/steamcmd/steamcmd.sh"
         self.install_dir = install_dir or paths.root
         self.lock_path = paths.locks_dir / "steam.lock"
+        # Optional: live progress and a prompt-stop hook. Both are optional so
+        # the CLI and the tests can drive the client without a reporter.
+        self.reporter = reporter
+        self.should_stop = should_stop
 
     # ---- plumbing ------------------------------------------------------
-    def _invoke(self, args: list[str], *, timeout: float, purpose: str) -> str:
+    def _invoke(
+        self,
+        args: list[str],
+        *,
+        timeout: float,
+        purpose: str,
+        capture: bool = True,
+        require_complete: bool = False,
+    ) -> str:
+        """Run one SteamCMD invocation, streaming its output as it arrives.
+
+        ``capture`` keeps the full text for callers that parse metadata;
+        ``require_complete`` turns a truncated capture into an error instead of
+        handing back partial metadata that would parse as "no build id".
+        """
         if not Path(self.binary).exists():
             raise SteamError(
                 f"SteamCMD not found at {self.binary}",
                 hint="the image installs it at /opt/steamcmd; set CONAND_STEAMCMD_BIN for tests",
             )
-        acquired = 0.0
+        first_failure: list[str] = []
+
+        def on_line(line: str) -> None:
+            event = parse_event(line)
+            if event is not None:
+                self._report(event)
+            if not first_failure:
+                for marker in _FAILURE_MARKERS:
+                    if marker in line:
+                        first_failure.append(line.strip())
+                        break
+
         try:
             with file_lock(self.lock_path, timeout=max(60.0, timeout)):
                 self.log.debug("steamcmd starting", purpose=purpose)
-                result = run_command([self.binary, *args], timeout=timeout)
+                stream = run_command_stream(
+                    [self.binary, *args],
+                    timeout=timeout,
+                    on_line=on_line,
+                    on_idle=self._idle,
+                    should_stop=self.should_stop,
+                    capture=capture,
+                    stop_grace=15.0,
+                )
         except TimeoutError as error:
             raise SteamError(f"SteamCMD lock timeout: {error}") from None
-        acquired = 1.0
-        del acquired
-        if result.timed_out:
+        if stream.cancelled:
+            raise Interrupted(
+                f"SteamCMD {purpose} was interrupted by a shutdown request",
+                hint="the partial download is resumed on the next start",
+            )
+        if stream.timed_out:
             raise SteamError(
                 f"SteamCMD {purpose} timed out after {int(timeout)}s",
                 hint="check the host network and Steam status, then retry",
             )
-        text = result.output
-        for marker in _FAILURE_MARKERS:
-            if marker in text:
-                raise SteamError(
-                    f"SteamCMD {purpose} failed: {_first_error_line(text, marker)}",
-                )
-        if result.returncode != 0:
+        text = stream.captured
+        tail = text or stream.tail
+        if require_complete and stream.truncated:
             raise SteamError(
-                f"SteamCMD {purpose} exited with {result.returncode}: {_tail(text)}"
+                f"SteamCMD {purpose} output was truncated before it could be parsed; "
+                "refusing to read partial metadata",
+                hint="retry, and report it if it repeats",
+            )
+        if first_failure:
+            raise SteamError(f"SteamCMD {purpose} failed: {first_failure[0]}")
+        for marker in _FAILURE_MARKERS:  # defence in depth for captured text
+            if marker in tail:
+                raise SteamError(
+                    f"SteamCMD {purpose} failed: {_first_error_line(tail, marker)}",
+                )
+        if stream.returncode != 0:
+            raise SteamError(
+                f"SteamCMD {purpose} exited with {stream.returncode}: {_tail(tail)}"
             )
         return text
+
+    def _report(self, event: SteamEvent) -> None:
+        if self.reporter is None:
+            return
+        self.reporter.steam(event)
+
+    def _idle(self) -> None:
+        if self.reporter is not None:
+            self.reporter.tick()
 
     # ---- app metadata ---------------------------------------------------
     def app_info(self) -> AppInfo:
@@ -132,6 +249,7 @@ class SteamClient:
             ],
             timeout=self.settings.steam_timeout,
             purpose="app_info",
+            require_complete=True,
         )
         block = extract_block(text, str(APP_ID))
         if block is None:
@@ -143,6 +261,7 @@ class SteamClient:
             raise SteamError(f"cannot read Legacy branch metadata: {error}") from None
         branches = tuple(sorted(_branch_names(document)))
         return AppInfo(available_build=build, branches=branches)
+
 
     def available_build(self) -> str:
         return self.app_info().available_build
@@ -211,16 +330,23 @@ class SteamClient:
                 attempt=f"{attempt}/{attempts}",
                 branch=BRANCH,
             )
+            if self.reporter is not None:
+                self.reporter.activity(f"steam: app_update build {expected} (attempt {attempt})")
             try:
                 self._invoke(
                     ["+runscript", str(script)],
                     timeout=self.settings.update_timeout,
                     purpose="app_update",
+                    # Depot updates can print a great deal; only the tail is
+                    # needed for diagnostics, so nothing is accumulated.
+                    capture=False,
                 )
                 self.verify_installation(expected)
                 self.log.info("steam update verified", build=expected)
                 return
             except (SteamError, VerificationError) as error:
+                if isinstance(error, Interrupted):
+                    raise
                 last_error = error
                 self.log.warn("steam update attempt failed", attempt=attempt, reason=error.message)
         raise SteamError(
@@ -228,6 +354,15 @@ class SteamClient:
         )
 
     # ---- workshop --------------------------------------------------------
+    def workshop_item_present(self, item: int, install_dir: Path) -> bool:
+        """True when SteamCMD already holds local content for one item.
+
+        A hint, not proof: the caller still hashes whatever it stages, and a
+        present directory is never trusted in place of a verified generation.
+        """
+        content = install_dir / "steamapps" / "workshop" / "content" / str(WORKSHOP_APP_ID)
+        return self._has_regular_pak(content / str(item))
+
     def workshop_download(self, ids: tuple[int, ...], install_dir: Path) -> None:
         """Download Workshop items, retrying *individual* failures only.
 
@@ -242,7 +377,14 @@ class SteamClient:
         """
         if not ids:
             return
+        if self.reporter is not None:
+            self.reporter.expect_items(len(ids), requested=len(ids), order=list(ids))
+            # The batch prints one line per item when it starts one; until then
+            # nothing in the output identifies the transfer, so say so instead
+            # of attaching a percentage to an item that may not be running.
+            self.reporter.steam(SteamEvent("batch", detail=f"batch running | {len(ids)} item(s) requested"))
         lines = "\n".join(f"workshop_download_item {WORKSHOP_APP_ID} {item} validate" for item in ids)
+
         script = MODS_SCRIPT_TEMPLATE.format(install_dir=install_dir, lines=lines)
         script_path = install_dir / "workshop.txt"
         from .ini import write_text_atomic
