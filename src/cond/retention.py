@@ -130,10 +130,28 @@ def prune(
     in_flight = set(in_flight or ())
     manifests = list_manifests(store, log)
     result = PruneResult(enabled=True, retention=retention, dry_run=not apply, total=len(manifests))
-    keep = {manifest.backup_id for manifest in manifests[:retention]}
+
+    # Classify every manifest before choosing the keep set: only complete
+    # backups (archive present and matching its manifest) fill the retention
+    # budget, so a broken manifest can never evict the last restorable copies.
+    classified: list[tuple[RemoteManifest, Any, str]] = []
+    for manifest in manifests:
+        archive_key = store.key(manifest.backup_id, manifest.archive_name)
+        remote = store.head(archive_key)
+        if remote is None:
+            classified.append((manifest, None, "orphan"))
+        elif remote.size != manifest.stored_size:
+            classified.append((manifest, remote, "mismatch"))
+        else:
+            classified.append((manifest, remote, "complete"))
+
+    keep: set[str] = set()
+    for manifest, _remote, state in classified:
+        if state == "complete" and len(keep) < retention:
+            keep.add(manifest.backup_id)
     result.protected = sorted(keep | in_flight)
 
-    for manifest in manifests[retention:]:
+    for manifest, remote, state in classified:
         if manifest.backup_id in keep or manifest.backup_id in in_flight:
             continue
         archive_key = store.key(manifest.backup_id, manifest.archive_name)
@@ -146,11 +164,10 @@ def prune(
             created_at=manifest.created_at,
             status="candidate",
         )
-        remote = store.head(archive_key)
-        if remote is None:
+        if state == "orphan":
             entry.status = "orphan-manifest"
             entry.note = "the archive is already gone; the manifest is removed"
-        elif remote.size != manifest.stored_size:
+        elif state == "mismatch":
             entry.status = "skipped"
             entry.note = "the archive does not match its manifest; not deleting an unknown object"
             result.skipped.append(entry)

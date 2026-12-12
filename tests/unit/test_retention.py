@@ -155,3 +155,30 @@ def test_retention_requires_a_positive_keep_count():
     _client, store = build()
     with pytest.raises(RemoteError):
         prune(store, settings(retention=0), _log(), apply=True)
+
+# --------------------------------------------------------------------------
+# Agent D: retention must never evict the last restorable backups
+# --------------------------------------------------------------------------
+def test_incomplete_backups_never_displace_the_last_known_good():
+    """Broken manifests must not eat the keep budget and evict restorable ones."""
+    client, store = build()  # 4 backups, retention 2
+    del client.objects["servers/alpha/20260104T000000Z-00000004/archive.tar.gz"]
+    del client.objects["servers/alpha/20260103T000000Z-00000003/archive.tar.gz"]
+    result = prune(store, settings(), _log(), apply=True)
+    deleted = {entry.backup_id for entry in result.deleted}
+    # The two newer manifests are orphans: their manifests are cleaned up.
+    assert "20260104T000000Z-00000004" in deleted
+    assert "20260103T000000Z-00000003" in deleted
+    # The two complete (restorable) backups survive even though older.
+    assert f"servers/alpha/20260101T000000Z-00000001/{MANIFEST_NAME}" in client.objects
+    assert f"servers/alpha/20260102T000000Z-00000002/{MANIFEST_NAME}" in client.objects
+
+def test_a_recent_orphan_manifest_is_cleaned_and_complete_backups_fill_the_keep_budget():
+    client, store = build()
+    del client.objects["servers/alpha/20260104T000000Z-00000004/archive.tar.gz"]
+    result = prune(store, settings(), _log(), apply=True)
+    deleted = {entry.backup_id for entry in result.deleted}
+    assert "20260104T000000Z-00000004" in deleted, "an orphan manifest is not restorable and must not occupy a keep slot"
+    # Keep budget is filled with the newest complete backups (4 is broken):
+    # keep 3 and 2, delete only the oldest complete one (1).
+    assert deleted == {"20260104T000000Z-00000004", "20260101T000000Z-00000001"}
