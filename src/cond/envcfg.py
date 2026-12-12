@@ -15,6 +15,7 @@ Design rules
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import os
 import re
@@ -22,6 +23,8 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import time as clock_time
+from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .errors import ConfigError
@@ -33,6 +36,12 @@ _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
 _INSTANCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _WORKSHOP_ID_RE = re.compile(r"^[0-9]{1,20}$")
+_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+_REGION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
+_PREFIX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$")
+# bech32 data characters only: no '1', 'b', 'i' or 'o'.
+_AGE_RECIPIENT_RE = re.compile(r"^age1[02-9ac-hj-np-z]{20,200}$")
+_BACKUP_REASONS = ("scheduled", "manual", "pre-update", "pre-restore", "shutdown")
 
 
 @dataclass(frozen=True)
@@ -54,6 +63,78 @@ class ModSelection:
     @property
     def empty(self) -> bool:
         return self.managed and not self.ids
+
+
+@dataclass(frozen=True)
+class RemoteSettings:
+    """Optional S3-compatible offsite storage. Disabled unless enabled."""
+
+    enabled: bool = False
+    endpoint: str = ""
+    bucket: str = ""
+    prefix: str = ""
+    region: str = "us-east-1"
+    path_style: bool = True
+    allow_http: bool = False
+    ca_bundle: str = ""
+    timeout: int = 30
+    retries: int = 4
+    max_backlog: int = 20
+    retention: int | None = None
+    min_free_gb: float = 2.0
+    queue_reasons: tuple[str, ...] = ("scheduled", "manual", "pre-update")
+    access_key_file: str = ""
+    secret_key_file: str = ""
+    session_token_file: str = ""
+
+    @property
+    def configured(self) -> bool:
+        return self.enabled and bool(self.endpoint and self.bucket and self.prefix)
+
+    @property
+    def endpoint_host(self) -> str:
+        """Host (with port) for human output. Never includes credentials."""
+        return urlsplit(self.endpoint).netloc if self.endpoint else ""
+
+    def queues(self, reason: str) -> bool:
+        return self.enabled and reason in self.queue_reasons
+
+
+@dataclass(frozen=True)
+class EncryptionSettings:
+    """Optional client-side encryption of the archive before upload."""
+
+    enabled: bool = False
+    recipient: str = ""
+    identity_file: str = ""
+
+    def queues_encrypted(self) -> bool:
+        return self.enabled and bool(self.recipient)
+
+
+@dataclass(frozen=True)
+class MetricsSettings:
+    enabled: bool = False
+    bind: str = "127.0.0.1"
+    port: int = 9109
+    interval: int = 15
+
+
+@dataclass(frozen=True)
+class ResourceSettings:
+    """Warning thresholds. Unset means the corresponding warning is off."""
+
+    disk_warn_percent: float | None = None
+    memory_warn_percent: float | None = None
+    throttle_warn_percent: float | None = None
+    alert_cooldown: int = 3600
+
+    @property
+    def any_warning(self) -> bool:
+        return any(
+            value is not None
+            for value in (self.disk_warn_percent, self.memory_warn_percent, self.throttle_warn_percent)
+        )
 
 
 @dataclass
@@ -115,8 +196,14 @@ class Settings:
     disk_min_free_gb: float = 10.0
     # runtime
     log_level: str = "info"
+    log_file: str = ""
     instance: str | None = None
     xvfb_enabled: bool = True
+    # optional subsystems (all dormant unless enabled)
+    remote: RemoteSettings = field(default_factory=RemoteSettings)
+    encryption: EncryptionSettings = field(default_factory=EncryptionSettings)
+    metrics: MetricsSettings = field(default_factory=MetricsSettings)
+    resources: ResourceSettings = field(default_factory=ResourceSettings)
     # diagnostics
     present: frozenset[str] = frozenset()
     warnings: tuple[str, ...] = ()
@@ -320,6 +407,197 @@ def _webhook_url(reader: _Reader) -> str:
         return ""
 
 
+def _remote_endpoint(reader: _Reader, *, allow_http: bool) -> str:
+    value = reader.text("BACKUP_REMOTE_ENDPOINT", "")
+    if not value:
+        return ""
+    parsed = urlsplit(value)
+    if parsed.scheme not in {"http", "https"}:
+        reader.errors.append("BACKUP_REMOTE_ENDPOINT must start with https:// (or http:// with BACKUP_REMOTE_ALLOW_HTTP)")
+        return ""
+    if parsed.scheme == "http" and not allow_http:
+        reader.errors.append(
+            "BACKUP_REMOTE_ENDPOINT uses http:// but BACKUP_REMOTE_ALLOW_HTTP is false"
+        )
+        return ""
+    if not parsed.hostname:
+        reader.errors.append("BACKUP_REMOTE_ENDPOINT has no host")
+        return ""
+    if parsed.username or parsed.password:
+        reader.errors.append(
+            "BACKUP_REMOTE_ENDPOINT must not embed credentials; use the credential environment or _FILE inputs"
+        )
+        return ""
+    if parsed.query or parsed.fragment:
+        reader.errors.append("BACKUP_REMOTE_ENDPOINT must not contain a query or a fragment")
+        return ""
+    if parsed.path not in ("", "/"):
+        reader.errors.append("BACKUP_REMOTE_ENDPOINT must be an origin (scheme, host, optional port) with no path")
+        return ""
+    try:
+        _port = parsed.port  # property access validates the port
+    except ValueError:
+        reader.errors.append("BACKUP_REMOTE_ENDPOINT has an invalid port")
+        return ""
+    return value.rstrip("/")
+
+
+def _remote_settings(reader: _Reader) -> RemoteSettings:
+    enabled = reader.flag("BACKUP_REMOTE_ENABLED", False)
+    allow_http = reader.flag("BACKUP_REMOTE_ALLOW_HTTP", False)
+    endpoint = _remote_endpoint(reader, allow_http=allow_http)
+    bucket = reader.text("BACKUP_REMOTE_BUCKET", "")
+    prefix = reader.text("BACKUP_REMOTE_PREFIX", "").strip("/")
+    region = reader.text("BACKUP_REMOTE_REGION", "us-east-1")
+
+    if enabled and not endpoint:
+        reader.errors.append("BACKUP_REMOTE_ENDPOINT is required when BACKUP_REMOTE_ENABLED is true")
+    if enabled and not bucket:
+        reader.errors.append("BACKUP_REMOTE_BUCKET is required when BACKUP_REMOTE_ENABLED is true")
+    if bucket:
+        if not _BUCKET_RE.match(bucket) or ".." in bucket:
+            reader.errors.append(
+                "BACKUP_REMOTE_BUCKET must be a valid S3 bucket name (lowercase letters, digits, dots and dashes, 3-63 characters)"
+            )
+        try:
+            ipaddress.ip_address(bucket)
+        except ValueError:
+            pass
+        else:
+            reader.errors.append("BACKUP_REMOTE_BUCKET must not be an IP address")
+    if enabled and not prefix:
+        reader.errors.append(
+            "BACKUP_REMOTE_PREFIX is required when BACKUP_REMOTE_ENABLED is true; use a prefix unique to this server"
+        )
+    if prefix and ("//" in prefix or ".." in prefix or not _PREFIX_RE.match(prefix)):
+        reader.errors.append(
+            "BACKUP_REMOTE_PREFIX may only contain letters, digits, dot, dash, underscore and single slashes"
+        )
+    if not _REGION_RE.match(region):
+        reader.errors.append(f"BACKUP_REMOTE_REGION {region!r} is not a valid region name")
+        region = "us-east-1"
+
+    retention_value = reader.optional_integer("BACKUP_REMOTE_RETENTION", 1, 365)
+    reasons_text = reader.raw("BACKUP_REMOTE_QUEUE_REASONS")
+    if reasons_text is None:
+        queue_reasons = ("scheduled", "manual", "pre-update")
+    else:
+        queue_reasons_list: list[str] = []
+        for chunk in reasons_text.split(","):
+            item = chunk.strip().lower()
+            if not item:
+                continue
+            if item not in _BACKUP_REASONS:
+                reader.errors.append(
+                    f"BACKUP_REMOTE_QUEUE_REASONS entry {item!r} is not one of "
+                    + ", ".join(_BACKUP_REASONS)
+                )
+                continue
+            if item not in queue_reasons_list:
+                queue_reasons_list.append(item)
+        queue_reasons = tuple(queue_reasons_list)
+
+    access_file = reader.text("BACKUP_REMOTE_ACCESS_KEY_FILE", "")
+    secret_file = reader.text("BACKUP_REMOTE_SECRET_KEY_FILE", "")
+    token_file = reader.text("BACKUP_REMOTE_SESSION_TOKEN_FILE", "")
+    if bool(access_file) != bool(secret_file):
+        reader.errors.append(
+            "BACKUP_REMOTE_ACCESS_KEY_FILE and BACKUP_REMOTE_SECRET_KEY_FILE must be set together"
+        )
+    if token_file and not access_file:
+        reader.errors.append("BACKUP_REMOTE_SESSION_TOKEN_FILE requires the access/secret key files")
+    if access_file:
+        if reader.raw("AWS_ACCESS_KEY_ID") or reader.raw("AWS_SECRET_ACCESS_KEY"):
+            reader.errors.append(
+                "set either the BACKUP_REMOTE_*_FILE inputs or the standard AWS_ACCESS_KEY_ID variables, not both"
+            )
+        for name, value in (
+            ("BACKUP_REMOTE_ACCESS_KEY_FILE", access_file),
+            ("BACKUP_REMOTE_SECRET_KEY_FILE", secret_file),
+        ):
+            if not Path(value).is_file():
+                reader.errors.append(f"{name} does not exist ({value})")
+
+    ca_bundle = reader.text("BACKUP_REMOTE_CA_BUNDLE", "")
+    if ca_bundle and not Path(ca_bundle).is_file():
+        reader.errors.append(f"BACKUP_REMOTE_CA_BUNDLE does not exist ({ca_bundle})")
+
+    min_free = reader.number("BACKUP_REMOTE_MIN_FREE_GB", 0.0, 1000.0)
+    return RemoteSettings(
+        enabled=enabled,
+        endpoint=endpoint,
+        bucket=bucket,
+        prefix=prefix,
+        region=region,
+        path_style=reader.flag("BACKUP_REMOTE_PATH_STYLE", True),
+        allow_http=allow_http,
+        ca_bundle=ca_bundle,
+        timeout=reader.integer("BACKUP_REMOTE_TIMEOUT", 30, 5, 600),
+        retries=reader.integer("BACKUP_REMOTE_RETRIES", 4, 0, 10),
+        max_backlog=reader.integer("BACKUP_REMOTE_MAX_BACKLOG", 20, 1, 200),
+        retention=retention_value,
+        min_free_gb=2.0 if min_free is None else min_free,
+        queue_reasons=queue_reasons,
+        access_key_file=access_file,
+        secret_key_file=secret_file,
+        session_token_file=token_file,
+    )
+
+
+def _encryption_settings(reader: _Reader) -> EncryptionSettings:
+    enabled = reader.flag("BACKUP_ENCRYPTION_ENABLED", False)
+    inline = reader.text("BACKUP_ENCRYPTION_RECIPIENT", "")
+    path = reader.text("BACKUP_ENCRYPTION_RECIPIENT_FILE", "")
+    if inline and path:
+        reader.errors.append(
+            "BACKUP_ENCRYPTION_RECIPIENT and BACKUP_ENCRYPTION_RECIPIENT_FILE are mutually exclusive"
+        )
+        inline = ""
+    if path and not inline:
+        try:
+            inline = Path(path).read_text(encoding="utf-8").strip()
+        except OSError:
+            reader.errors.append("BACKUP_ENCRYPTION_RECIPIENT_FILE cannot be read")
+            inline = ""
+    if inline and not _AGE_RECIPIENT_RE.match(inline):
+        reader.errors.append(
+            "BACKUP_ENCRYPTION_RECIPIENT must be an age X25519 public key (age1...) or a file containing one"
+        )
+        inline = ""
+    if enabled and not inline:
+        reader.errors.append("BACKUP_ENCRYPTION_RECIPIENT is required when BACKUP_ENCRYPTION_ENABLED is true")
+    identity = reader.text("BACKUP_ENCRYPTION_IDENTITY_FILE", "")
+    if identity and not Path(identity).is_file():
+        reader.errors.append(f"BACKUP_ENCRYPTION_IDENTITY_FILE does not exist ({identity})")
+    return EncryptionSettings(enabled=enabled, recipient=inline, identity_file=identity)
+
+
+def _metrics_settings(reader: _Reader) -> MetricsSettings:
+    enabled = reader.flag("METRICS_ENABLED", False)
+    bind = reader.text("METRICS_BIND", "127.0.0.1")
+    try:
+        ipaddress.ip_address(bind)
+    except ValueError:
+        reader.errors.append(f"METRICS_BIND must be an IP address, got {bind!r}")
+        bind = "127.0.0.1"
+    return MetricsSettings(
+        enabled=enabled,
+        bind=bind,
+        port=reader.integer("METRICS_PORT", 9109, 1, 65535),
+        interval=reader.integer("METRICS_SAMPLE_INTERVAL", 15, 5, 300),
+    )
+
+
+def _resource_settings(reader: _Reader) -> ResourceSettings:
+    return ResourceSettings(
+        disk_warn_percent=reader.number("RESOURCE_DISK_WARN_PERCENT", 1.0, 100.0),
+        memory_warn_percent=reader.number("RESOURCE_MEMORY_WARN_PERCENT", 1.0, 100.0),
+        throttle_warn_percent=reader.number("RESOURCE_THROTTLE_WARN_PERCENT", 1.0, 100.0),
+        alert_cooldown=reader.integer("RESOURCE_ALERT_COOLDOWN", 3600, 60, 86400),
+    )
+
+
+
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     """Validate the environment and return typed settings."""
     env = os.environ if env is None else env
@@ -505,6 +783,36 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
                 settings.instance = instance
 
     settings.xvfb_enabled = reader.flag("XVFB_ENABLED", True)
+    settings.log_file = reader.text("LOG_FILE", "")
+    if settings.log_file and not settings.log_file.startswith("/"):
+        reader.errors.append("LOG_FILE must be an absolute path")
+
+    # ---- optional subsystems -------------------------------------------
+    settings.remote = _remote_settings(reader)
+    settings.encryption = _encryption_settings(reader)
+    settings.metrics = _metrics_settings(reader)
+    settings.resources = _resource_settings(reader)
+    if settings.encryption.enabled and not settings.remote.enabled:
+        reader.warnings.append(
+            "BACKUP_ENCRYPTION_ENABLED only affects remote uploads; BACKUP_REMOTE_ENABLED is false"
+        )
+    if settings.remote.enabled and not settings.backup_enabled:
+        reader.warnings.append(
+            "BACKUP_REMOTE_ENABLED is true but BACKUP_ENABLED is false; nothing new will be queued"
+        )
+    if settings.metrics.enabled and settings.metrics.port in {
+        settings.game_port,
+        settings.pinger_port,
+        settings.query_port,
+        settings.rcon_port,
+    }:
+        reader.errors.append(
+            "METRICS_PORT must differ from GAME_PORT, PINGER_PORT, QUERY_PORT and RCON_PORT"
+        )
+    if settings.resources.any_warning and not settings.metrics.enabled:
+        reader.warnings.append(
+            "resource thresholds are evaluated by the runtime and do not require METRICS_ENABLED"
+        )
 
     # ---- cross-field validation ---------------------------------------
     if not settings.admin_password:
