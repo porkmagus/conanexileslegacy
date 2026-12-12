@@ -326,26 +326,35 @@ def test_noop_mod_sync_hashes_once_per_pak_and_copies_nothing(paths, log, make_s
     )
     selection = ModSelection(managed=True, ids=(111, 222))
 
+    # Work-count contract after the workshop-integrity pass: sync hashing runs
+    # through _hash_stable and staged bytes are placed by _copy_with_digest
+    # (digest computed during the copy). os.link and shutil.copyfile must never
+    # appear: a mutable staging inode must not enter a generation (hardlink
+    # ban), and a copy without digest proof is not allowed either.
     hashes: list = []
     links: list = []
     copies: list = []
-    _counting(monkeypatch, mods_module, "sha256_file", hashes)
+    _counting(monkeypatch, mods_module, "_hash_stable", hashes)
+    _counting(monkeypatch, mods_module, "_copy_with_digest", copies)
     _counting(monkeypatch, os, "link", links)
-    _counting(monkeypatch, shutil, "copyfile", copies)
+    _counting(monkeypatch, shutil, "copyfile", links)
 
     first = manager.sync_with_plan(selection)
     assert first.state == "activated"
     assert first.plan is not None and first.plan.has_changes
-    assert len(hashes) == 3  # exactly one hash per pak, no double hashing
-    assert len(links) + len(copies) == 3  # exactly one staging copy per pak
+    assert len(hashes) == 3  # scan hashes each staged pak exactly once
+    assert len(copies) == 3  # one digest-computed staging copy per pak
+    assert links == []  # no hardlink and no unproven copy, ever
 
     hashes.clear()
-    links.clear()
     copies.clear()
     second = manager.sync_with_plan(selection)
     assert second.plan is not None and not second.plan.has_changes
-    assert len(hashes) == 3  # one scan per sync; the no-op check never hashes twice
-    assert links == [] and copies == []  # a no-op check copies zero bytes
+    # A verified no-op pays 2 hashes per pak (scan + hash proof of the existing
+    # target) and copies zero bytes: reuse is proven by content, never metadata.
+    assert len(hashes) == 6
+    assert copies == []
+    assert links == []
     assert len(fake_steam.workshop_calls) == 2  # one download per sync
 
 
@@ -390,11 +399,15 @@ def test_scan_staging_walks_each_item_dir_exactly_once(paths, log, make_settings
             target.write_bytes(b"pak-bytes")
 
     walks: list = []
-    _counting(monkeypatch, pathlib.Path, "rglob", walks)
+    _counting(monkeypatch, os, "scandir", walks)
     items, missing = manager.scan_staging((111, 222, 333), staging)
     assert tuple(item.mod_id for item in items) == (111, 222)
     assert missing == (333,)
-    assert len(walks) == 2  # one walk per existing item dir; the missing id costs nothing
+    # One traversal per existing item dir (the scan walks with os.scandir, never
+    # a recursive glob); the missing id costs no traversal at all.
+    walked_dirs = {Path(call[0]).name for call in walks}
+    assert len(walks) == 2
+    assert walked_dirs == {"111", "222"}
 
 
 def test_one_metrics_scrape_lists_the_backup_dir_once(paths, tmp_path, monkeypatch) -> None:
