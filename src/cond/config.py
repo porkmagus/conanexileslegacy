@@ -28,6 +28,8 @@ from .errors import ConfigError
 from .ini import IniDocument
 from .log import Logger, looks_secret
 from .paths import Paths
+from .profiles import Profile
+from .profiles import get as get_profile
 
 # Files the upstream convention may target. Anything else is ignored with a
 # warning, because a typo in a variable name must not create a new INI file
@@ -125,18 +127,36 @@ class ConfigResult:
     query_port: int = 27015
     first_install: bool = False
     warnings: list[str] = field(default_factory=list)
+    profile: str | None = None
+    profile_keys: list[str] = field(default_factory=list)
+    profile_skipped: list[str] = field(default_factory=list)
+    details: list[dict[str, object]] = field(default_factory=list)
 
 
 class Configurator:
     """Applies settings to the INI files under the container's config folder."""
 
-    def __init__(self, settings: Settings, paths: Paths, log: Logger, env: Mapping[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        paths: Paths,
+        log: Logger,
+        env: Mapping[str, str] | None = None,
+        *,
+        profile: str | None = None,
+        overwrite_profile: bool = False,
+    ) -> None:
         self.settings = settings
         self.paths = paths
         self.log = log
         self.env = dict(env or {})
         self.docs: dict[str, IniDocument] = {}
         self.result = ConfigResult()
+        self.overwrite_profile = overwrite_profile
+        name = profile if profile is not None else settings.profile
+        self.profile: Profile | None = get_profile(name) if name else None
+        if self.profile is not None:
+            self.result.profile = self.profile.name
 
     # ---- document handling ---------------------------------------------
     def _path(self, name: str) -> Path:
@@ -149,8 +169,19 @@ class Configurator:
 
     def _set(self, name: str, section: str, key: str, value: str) -> None:
         document = self._doc(name)
+        before = document.get(section, key)
         if document.set(section, key, value):
             self.result.changes.append(f"{name}.ini [{section}] {key}")
+            self.result.details.append(
+                {
+                    "file": f"{name}.ini",
+                    "section": section,
+                    "key": key,
+                    "before": before,
+                    "after": value,
+                    "secret": looks_secret(key),
+                }
+            )
             shown = "***" if looks_secret(key) else value
             self.log.info("config set", file=f"{name}.ini", section=section, key=key, value=shown)
 
@@ -173,6 +204,27 @@ class Configurator:
             document.set("ServerSettings", "PVPEnabled", _fmt_bool(bool(pvp) if pvp is not None else False))
             document.set("ServerSettings", "AdminPassword", self.settings.admin_password)
             self.log.info("created first-install ServerSettings.ini")
+
+    # ---- profiles --------------------------------------------------------
+    def _apply_profile(self) -> None:
+        """Seed profile values, never overriding the administrator.
+
+        On a normal start only *missing* keys are seeded: once a key exists in
+        the INI (from a previous run or a hand edit) the profile leaves it
+        alone. ``overwrite_profile`` is the explicit ``profile apply`` path.
+        """
+        if self.profile is None or not self.profile.settings:
+            return
+        for item in self.profile.settings:
+            if self.settings.is_set(item.variable):
+                self.result.profile_skipped.append(f"{item.variable} (set explicitly)")
+                continue
+            current = self._doc(item.file).get(item.section, item.key)
+            if current is not None and not self.overwrite_profile:
+                self.result.profile_skipped.append(f"{item.key} (already present)")
+                continue
+            self._set(item.file, item.section, item.key, item.value)
+            self.result.profile_keys.append(item.key)
 
     # ---- convenience variables -----------------------------------------
     def _apply_convenience(self) -> None:
@@ -268,12 +320,21 @@ class Configurator:
         self.result.query_port = query_port
 
     # ---- entry point ----------------------------------------------------
-    def apply(self) -> ConfigResult:
-        self.paths.config_dir.mkdir(parents=True, exist_ok=True)
+    def _prepare(self) -> None:
         self._seed_fresh_install()
+        self._apply_profile()
         self._apply_convenience()
         self._apply_overrides()
         self._effective()
+
+    def preview(self) -> ConfigResult:
+        """Compute what ``apply`` would change, without touching the volume."""
+        self._prepare()
+        return self.result
+
+    def apply(self) -> ConfigResult:
+        self.paths.config_dir.mkdir(parents=True, exist_ok=True)
+        self._prepare()
 
         # Write only files that actually changed.
         for name, document in self.docs.items():

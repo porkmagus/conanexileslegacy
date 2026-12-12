@@ -153,7 +153,14 @@ class BackupManager:
             manifest_path = payload / MANIFEST_NAME
             manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             temporary = self.paths.backups / f".tmp-{uuid.uuid4().hex}.tar.gz"
-            self._write_archive(payload, temporary)
+            try:
+                self._write_archive(payload, temporary)
+            except BaseException:
+                # A failed write must not leave a half-written archive behind.
+                for path in (temporary, temporary.with_suffix(temporary.suffix + ".sha256")):
+                    with _suppress_errors():
+                        path.unlink()
+                raise
             os.replace(temporary, final)
             os.chmod(final, 0o600)
             digest = sha256_file(final)
@@ -320,15 +327,22 @@ class BackupManager:
         )
 
     # ---- restore ---------------------------------------------------------
-    def restore(self, archive: Path, *, allow_unverified: bool = False) -> ArchiveInfo:
+    def restore(self, archive: Path, *, allow_unverified: bool = False, safety_copy: bool = True) -> ArchiveInfo:
+        """Restore ``archive``.
+
+        ``safety_copy=False`` is only for rolling back a failed import that has
+        already written its own pre-import archive: snapshotting a half-written
+        world would either fail or record a corrupt state as the new "previous"
+        world.
+        """
         with file_lock(self.paths.locks_dir / "backup.lock", timeout=1800):
             self._local.depth = getattr(self._local, "depth", 0) + 1
             try:
-                return self._restore_locked(archive, allow_unverified)
+                return self._restore_locked(archive, allow_unverified, safety_copy=safety_copy)
             finally:
                 self._local.depth -= 1
 
-    def _restore_locked(self, archive: Path, allow_unverified: bool) -> ArchiveInfo:
+    def _restore_locked(self, archive: Path, allow_unverified: bool, *, safety_copy: bool = True) -> ArchiveInfo:
         info = self._verify_for_restore(archive, allow_unverified)
         lifecycle = self.paths.locks_dir / "lifecycle.lock"
         if lock_is_held(lifecycle):
@@ -350,7 +364,7 @@ class BackupManager:
                 raise RestoreError("archive has no manifest")
             self._integrity_check_tree(extraction)
 
-            if self.has_world():
+            if self.has_world() and safety_copy:
                 self.log.info("restore: writing pre-restore safety copy")
                 safety = self.create(reason="pre-restore", protected={info.path})
                 if safety is None:
@@ -456,6 +470,11 @@ def _snapshot_sqlite(source: Path, destination: Path) -> str:
         )
     shutil.copyfile(source, destination)
     return "file-copy"
+
+
+def snapshot_sqlite(source: Path, destination: Path) -> str:
+    """Copy one database consistently. Public entry point for bundles."""
+    return _snapshot_sqlite(source, destination)
 
 
 def _sqlite_quick_check(path: Path, error_type: type[Exception]) -> None:

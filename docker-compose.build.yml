@@ -10,6 +10,6 @@ services:
     build:
       context: ./src
       args:
-        VERSION: "${CONAND_VERSION:-1.0.0-dev}"
+        VERSION: "${CONAND_VERSION:-1.3.0-dev}"
         REVISION: "${CONAND_REVISION:-local}"
         CREATED: "${CONAND_CREATED:-unknown}"

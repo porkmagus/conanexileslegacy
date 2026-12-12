@@ -3,13 +3,80 @@
 All notable changes to this project are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer.
 
-## 1.2.0 — Unreleased
+## 1.3.0 — Unreleased
+
+Modern runtime, portability and operational maturity. Nothing in the default
+Compose stack changes: no new required variable, port, service or external
+dependency, and every feature below is opt-in. The image moves to Ubuntu 26.04
+LTS with a hash-locked venv and a newer stable Wine; the game install, world
+volumes and CLI contracts are unchanged.
+
+### Added
+
+- **Portable server bundles and migration.** `conand migrate inspect|plan|import`
+  reads a `Saved` tree from this image, the Windows Dedicated Server Launcher,
+  LinuxGSM, a Pterodactyl-style volume or an arbitrary nested export; `conand server
+  export|inspect|import` produces a versioned bundle with a per-file SHA-256
+  manifest. Imports are transactional: a pre-import safety archive, a journal, a
+  staged `PRAGMA quick_check`, and a rollback that restores the previous world.
+  Secret-free by default; secrets only in an age-encrypted bundle. Archive guards
+  reject traversal, links, devices, case collisions, duplicate members, member
+  floods, bombs and oversized trees.
+- **Reproducible modpacks.** `conand mods lock|export|compare|import|rollback`
+  and a versioned lockfile (ordered ids, pak names, sizes, SHA-256, generation,
+  build, provenance). `MOD_LOCK_FILE` pins exact bytes: every staged pak is
+  verified before activation, and a mismatch keeps the previous generation
+  instead of silently unlocking. Locked generations survive pruning and storage
+  cleanup.
+- **Configuration profiles and UX.** `SERVER_PROFILE` (vanilla, pve-casual,
+  pve-hardcore, pvp, roleplay, custom) seeds only verified keys and only where
+  the administrator has not set one; `conand profile list|show|plan|apply`,
+  `conand config validate`, `conand config diff` (masked, exit codes) and
+  `conand config wizard` (interactive or `--answers`, validates before writing,
+  refuses to overwrite).
+- **Player administration and repair.** `conand admin players|broadcast|kick|ban|
+  whitelist` over the private RCON endpoint with validated identifiers and
+  single-line messages; `conand repair inspect|plan|apply` classifies install,
+  marker, journal, mod, prefix and storage problems and applies only bounded,
+  fail-closed steps, always behind a pre-repair backup.
+- **Recovery drill.** `conand recovery drill` downloads a remote backup into a
+  private directory, decrypts it, verifies the manifest and runs `PRAGMA
+  quick_check`, then deletes the copy. It never touches the active world and does
+  not claim a game boot.
+- **Measurement harnesses.** `tools/bench.py` (synthetic backup/restore/mod-lock
+  phases with median/range and machine metadata) and `tools/soak.py`
+  (JSONL sampling, readiness fraction, player statistics).
+
+### Changed
+
+- **Ubuntu 26.04 LTS** base, pinned by digest, with a reproducible 24.04 control
+  build through `--build-arg UBUNTU_IMAGE=ubuntu:24.04`.
+- **Wine 10** (Ubuntu 26.04 stable) replaces Wine 9; `wine32:i386`,
+  `lib32gcc-s1` and `lib32stdc++6` are kept because SteamCMD still needs them.
+  WineHQ 11 is documented as an evaluated, not-yet-qualified alternative.
+- **Python 3.14** in a root-owned `/opt/conand/venv`; `--break-system-packages`
+  and runtime pip are gone. Dependencies install with `--require-hashes
+  --only-binary=:all:` and no build toolchain reaches the final image.
+- **Dependabot** watches base image, pip and actions weekly.
+- CI records a runtime inventory for the candidate and the 24.04 control.
+
+### Verification
+
+- 488 unit tests (78 new), `ruff`, `compileall`, docs/compose/workflow checks and
+  shellcheck pass locally.
+- Native image build, container suite, real-S3 drill and a native client remain
+  gates; see `docs/development/v1.3-evidence.md` for exactly what was and was not
+  observed.
+
+## 1.2.0 — 2026-12-12
 
 Disaster recovery, observability and advanced administration. The v1.1 runtime is
 unchanged when none of the new variables are set: every feature below is opt-in,
 and the default Compose stack has the same service, ports and variables as
-before. Published stable remains `1.1.0` until the owner promotes the v1.2
-candidate; there is no release date or digest in this entry yet.
+before. Promoted by the owner from `1.2.0-rc.1`:
+`ghcr.io/porkmagus/conanexileslegacy:1.2.0` and `:latest` both resolve to
+`sha256:450d4e3b90dbb8241aaf197c4ee0b549ecf4ab55e0d67a197c352e2e1d54945f`
+(promotion run 48914575108). Native client acceptance is not recorded here.
 
 ### Added
 

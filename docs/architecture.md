@@ -176,6 +176,12 @@ Steam client session inside the container.
 | `cond/steam.py` | SteamCMD invocation, branch resolution, verification |
 | `cond/workshop.py` | Steam Web API collection resolution, metadata, cache |
 | `cond/mods.py` | staging, generations, change plans, atomic modlist activation, diagnostics |
+| `cond/modlock.py` | versioned lockfiles, pinned verification, rollback, cleanup protection |
+| `cond/portable.py` | foreign-layout discovery, safe archive reader, server bundles, transactional import |
+| `cond/profiles.py` | versioned bootstrap profile data |
+| `cond/admin.py` | RCON player administration with validated identifiers |
+| `cond/repair.py` | read-only install classification and bounded repair steps |
+| `cond/drill.py` | isolated remote-backup drill (download, decrypt, verify) |
 | `cond/schedule.py` | timezone-aware restart slots, DST rules, persisted slot state |
 | `cond/maintenance.py` | plan object, reason coalescing, player policy decisions |
 | `cond/events.py` | event model, filtering/dedupe, bounded Discord transport |

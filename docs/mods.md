@@ -22,6 +22,11 @@ alias for `MOD_IDS` when `MOD_IDS` is unset.
 Presence is what counts. In `.env`, `#MOD_IDS=` is "not set"; `MOD_IDS=` is
 "manage an empty list".
 
+A third source exists for reproducible packs: `MOD_LOCK_FILE` pins the ordered
+ids **and** the exact pak hashes. It is mutually exclusive with the two above
+and is covered in [mod-locks.md](mod-locks.md), together with `conand mods lock`,
+`compare`, `import` and `rollback`.
+
 ## Collections
 
 A public collection needs no Steam account and no API key. The runtime calls two

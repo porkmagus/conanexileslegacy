@@ -45,8 +45,10 @@ else's gameplay values.
 | `XP_MULTIPLIER` | *(unset)* | 0.01–100 | `PlayerXPRateMultiplier` |
 | `HARVEST_MULTIPLIER` | *(unset)* | 0.01–100 | `HarvestAmountMultiplier` |
 | `CRAFTING_MULTIPLIER` | *(unset)* | 0.01–100 | **Cost** multiplier (`CraftingCostMultiplier`); below 1 is cheaper. `CRAFTING_COST_MULTIPLIER` is accepted as an alias |
-| `MOD_IDS` | *(unset)* | comma-separated ids | Managed Workshop list in load order. Mutually exclusive with `MOD_COLLECTION_ID` |
+| `SERVER_PROFILE` | *(unset)* | `vanilla`/`pve-casual`/`pve-hardcore`/`pvp`/`roleplay`/`custom` | Bootstrap defaults for verified keys, seeded only where a key is missing and no explicit variable is set. See [profiles.md](profiles.md) |
+| `MOD_IDS` | *(unset)* | comma-separated ids | Managed Workshop list in load order. Mutually exclusive with `MOD_COLLECTION_ID` and `MOD_LOCK_FILE` |
 | `MOD_COLLECTION_ID` | *(unset)* | one collection id | Resolve a public Workshop collection; no Steam account or API key needed |
+| `MOD_LOCK_FILE` | *(unset)* | path to a lockfile | Pin exact bytes: the lock's ids are used and every staged pak is verified before activation. See [mod-locks.md](mod-locks.md) |
 | `MOD_UPDATE_CHECK` | `false` | boolean | Re-download Workshop items each update tick to detect mod updates |
 | `MOD_CHECK_INTERVAL` | *(unset)* | 60–604800 | Independent mod poll interval in seconds; collections are compared by metadata first |
 | `MOD_ALLOW_EMPTY` | `false` | boolean | Allow an empty resolved collection to clear managed mods (explicit opt-in) |

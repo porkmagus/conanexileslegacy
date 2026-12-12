@@ -282,6 +282,18 @@ def _generation_id(items: tuple[StagedItem, ...]) -> str:
     return digest.hexdigest()[:12]
 
 
+def generation_id_for(files: tuple[ModFile, ...]) -> str:
+    """Identity of a generation from its flattened file list, in load order.
+
+    The lockfile and a portable bundle both carry the file list, so both can
+    recompute the id the staging path would have produced without staging.
+    """
+    digest = hashlib.sha256()
+    for entry in files:
+        digest.update(f"{entry.mod_id}/{entry.relative_path}:{entry.sha256}\n".encode())
+    return digest.hexdigest()[:12]
+
+
 class ModManager:
     def __init__(self, settings: Settings, paths: Paths, steam: SteamClient, log: Logger) -> None:
         self.settings = settings
@@ -355,38 +367,7 @@ class ModManager:
 
     def active_generation(self) -> Generation | None:
         """Read back the generation referenced by the live modlist, if any."""
-        if not self.paths.modlist.exists():
-            return None
-        try:
-            lines = [line.strip() for line in self.paths.modlist.read_text(encoding="utf-8").splitlines() if line.strip()]
-        except OSError:
-            return None
-        generations = {str(path) for line in lines for path in [self._generation_from_line(line)] if path}
-        if len(generations) != 1:
-            return None
-        directory = Path(generations.pop())
-        manifest = directory / "manifest.json"
-        if not manifest.exists():
-            return None
-        try:
-            data = json.loads(manifest.read_text(encoding="utf-8"))
-            files = tuple(
-                ModFile(
-                    mod_id=int(item["id"]),
-                    relative_path=str(item["path"]),
-                    sha256=str(item["sha256"]),
-                    size=int(item["size"]),
-                )
-                for item in data.get("files", [])
-            )
-            return Generation(
-                generation_id=str(data.get("generation", directory.name)),
-                directory=directory,
-                files=files,
-                ids=tuple(int(item) for item in data.get("ids", [])),
-            )
-        except (OSError, ValueError, KeyError):
-            return None
+        return read_active_generation(self.paths)
 
     def fingerprint(self, ids: tuple[int, ...], staging: Path) -> str:
         """Identity of the mod set staged on disk, without materialising it."""
@@ -558,6 +539,7 @@ class ModManager:
         skipped: tuple[int, ...],
         staging: Path,
     ) -> tuple[Generation, ModPlan]:
+        self._verify_pin(staged)
         active = self.active_generation()
         plan = build_plan(
             active,
@@ -570,6 +552,30 @@ class ModManager:
         self._activate(generation.modlist_lines())
         self._prune()
         return generation, plan
+
+    def _verify_pin(self, staged: tuple[StagedItem, ...]) -> None:
+        """Refuse to activate bytes that do not match ``MOD_LOCK_FILE``.
+
+        The check runs after staging and before the first file is materialised,
+        so a mismatch cannot disturb the generation that is currently active.
+        """
+        if not self.settings.mod_lock.enabled:
+            return
+        from .modlock import read_lock, verify_staged
+
+        lock = read_lock(Path(self.settings.mod_lock.path))
+        comparison = verify_staged(lock, staged)
+        if comparison.matches:
+            self.log.info("mods: staged set matches the pinned lockfile", generation=lock.generation)
+            return
+        problems = "; ".join(comparison.problems[:5]) or "unexplained mismatch"
+        raise ModsError(
+            f"the staged Workshop items do not match MOD_LOCK_FILE ({problems})",
+            hint=(
+                "the active generation is untouched; if the upstream change is wanted, "
+                "take a new lock with `conand mods lock` and pin that file"
+            ),
+        )
 
     def _materialise(self, items: tuple[StagedItem, ...], staging: Path) -> Generation:
         files = tuple(entry for item in items for entry in item.files)
@@ -619,9 +625,16 @@ class ModManager:
         write_text_atomic(self.paths.modlist, body, mode=0o640)
 
     def _prune(self) -> None:
-        """Delete old generations, keeping the newest ``MOD_KEEP_GENERATIONS``."""
+        """Delete old generations, keeping the newest ``MOD_KEEP_GENERATIONS``.
+
+        A generation referenced by a retained lockfile is never pruned: it is
+        the rollback target, and deleting it would silently break that promise.
+        """
         if not self.paths.gens_dir.exists():
             return
+        from .modlock import protected_generations
+
+        pinned = protected_generations(self.paths)
         active = self.active_generation()
         entries = sorted(
             (path for path in self.paths.gens_dir.iterdir() if path.is_dir()),
@@ -638,7 +651,7 @@ class ModManager:
             if path not in retained:
                 retained.append(path)
         for path in entries:
-            if path in retained:
+            if path in retained or path.name in pinned:
                 continue
             self.log.info("mods: pruning generation", generation=path.name)
             shutil.rmtree(path, ignore_errors=True)
@@ -670,6 +683,44 @@ class ModManager:
             )
         except OSError as write_error:  # pragma: no cover - diagnostics are best effort
             self.log.debug("cannot write mods state", error=str(write_error))
+
+
+def read_active_generation(paths: Paths) -> Generation | None:
+    """Read the generation referenced by the live modlist, if any."""
+    if not paths.modlist.exists():
+        return None
+    try:
+        lines = [
+            line.strip() for line in paths.modlist.read_text(encoding="utf-8").splitlines() if line.strip()
+        ]
+    except OSError:
+        return None
+    generations = {str(path) for line in lines for path in [ModManager._generation_from_line(line)] if path}
+    if len(generations) != 1:
+        return None
+    directory = Path(generations.pop())
+    manifest = directory / "manifest.json"
+    if not manifest.exists():
+        return None
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        files = tuple(
+            ModFile(
+                mod_id=int(item["id"]),
+                relative_path=str(item["path"]),
+                sha256=str(item["sha256"]),
+                size=int(item["size"]),
+            )
+            for item in data.get("files", [])
+        )
+        return Generation(
+            generation_id=str(data.get("generation", directory.name)),
+            directory=directory,
+            files=files,
+            ids=tuple(int(item) for item in data.get("ids", [])),
+        )
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def read_mods_state(paths: Paths) -> dict[str, object] | None:

@@ -1,0 +1,82 @@
+name: Weekly freshness build
+
+# Rebuilds the image from whatever the pinned base digest and Ubuntu security
+# pockets currently resolve to, records the package inventory and scans it.
+# It never pushes, tags or promotes: a human reads the artifact and decides.
+# This is how "the base tag did not change but packages did" gets noticed.
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: conanexileslegacy:freshness
+
+jobs:
+  build:
+    name: Build and scan the current base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build (no push)
+        uses: docker/build-push-action@v7
+        with:
+          context: ./src
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: ${{ env.IMAGE }}
+
+      - name: Record the resolved base and package versions
+        run: |
+          set -euo pipefail
+          {
+            echo "### base"
+            docker buildx imagetools inspect ubuntu:26.04 | head -20 || true
+            echo
+            echo "### image"
+            docker image inspect "$IMAGE" --format 'image_size_bytes={{.Size}}'
+            docker run --rm --platform linux/amd64 --entrypoint bash "$IMAGE" -c '
+              . /etc/os-release; echo "os=$PRETTY_NAME"; echo "version_id=$VERSION_ID"
+              echo "python=$(python3 -V 2>&1)"
+              echo "wine=$(wine --version 2>&1)"
+              dpkg-query -W python3 wine wine64 wine32 lib32gcc-s1 lib32stdc++6 xvfb xauth age sqlite3 curl tar gzip 2>/dev/null | sort
+            '
+          } | tee freshness.txt
+
+      - name: Scan (advisory)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}
+          format: sarif
+          output: freshness.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+
+      - name: Upload scan results
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: freshness.sarif
+          category: freshness
+
+      - name: Upload the inventory and scan
+        uses: actions/upload-artifact@v6
+        with:
+          name: freshness
+          path: |
+            freshness.txt
+            freshness.sarif
+          retention-days: 90
