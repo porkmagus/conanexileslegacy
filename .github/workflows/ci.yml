@@ -48,8 +48,15 @@ jobs:
       - name: ShellCheck
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq shellcheck
+          # GitHub's Ubuntu image ships shellcheck. Only reach for apt when it is
+          # absent: an `apt-get update` on the runner also touches third-party
+          # repositories (for example packages.microsoft.com) whose outages have
+          # nothing to do with this project.
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq shellcheck
+          fi
+          shellcheck --version
           while IFS= read -r script; do
             shellcheck --severity=warning "$script"
           done < <(find src tests tools -name '*.sh' -type f | sort)
