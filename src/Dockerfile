@@ -152,6 +152,13 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*; \
     ln -sf /usr/bin/wine /usr/local/bin/wine64
 
+# The 26.04 base ships Canonical's pebble service manager as a 10.6 MB Go binary
+# (not dpkg-owned). This container runs its own supervisor and never starts it;
+# the unused binary only carries a stale Go stdlib with seven open CVEs, so it
+# and its empty state directory are removed. `test` keeps that promise honest.
+RUN rm -rf /usr/bin/pebble /var/lib/pebble \
+    && test ! -e /usr/bin/pebble
+
 RUN useradd --system --create-home --user-group --shell /usr/sbin/nologin conan \
     && mkdir -p /opt/steamcmd /conanexiles /backups /run/conand /var/lib/conand \
     && curl --fail --silent --show-error --location \
