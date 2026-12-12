@@ -144,6 +144,36 @@ the container, it will keep restarting it into `degraded` until the brake is
 reset. That is deliberate: a crash loop is more expensive than a quiet,
 inspectable container.
 
+## v1.3 commands
+
+These extend the same surface; none of them is required for a normal start.
+
+| Command | Purpose | Guide |
+| --- | --- | --- |
+| `conand migrate inspect\|plan\|import` | read another installation's `Saved` tree and import it | [portable-bundles.md](portable-bundles.md) |
+| `conand server export\|inspect\|import` | portable bundle with manifest and per-file hashes | [portable-bundles.md](portable-bundles.md) |
+| `conand mods lock\|export\|compare\|import\|rollback` | attach exact bytes to a mod selection | [mod-locks.md](mod-locks.md) |
+| `conand profile list\|show\|plan\|apply` | bootstrap defaults and explicit changes | [profiles.md](profiles.md) |
+| `conand config validate\|diff\|wizard` | structural check, masked preview, `.env` generator | [profiles.md](profiles.md) |
+| `conand admin players\|broadcast\|kick\|ban\|whitelist` | private RCON administration | [security.md](security.md) |
+| `conand repair inspect\|plan\|apply` | bounded, fail-closed install repair | this page |
+| `conand recovery drill` | verify a remote backup in isolation | [remote-backup.md](remote-backup.md) |
+
+`conand repair inspect` classifies: missing install, marker mismatch, interrupted
+journal, Wine prefix state, missing or mismatched mod paks, free space and world
+presence. `repair apply` requires `--yes`, refuses while the server runs, writes a
+`pre-repair` world backup, runs each step at most once (or `--max-attempts`, hard
+cap 3) and stops on the first failure. It never deletes a world, never changes
+the selected mods and never initialises Wine unless you pass `--reinit-prefix`,
+which **renames** the prefix to `wine.broken-<stamp>` so it can be restored.
+
+```bash
+docker compose exec conan conand repair inspect --json
+docker compose exec conan conand repair plan
+docker compose stop conan
+docker compose run --rm conan repair apply --yes
+```
+
 ## JSON schemas
 
 All machine-readable commands include `"schema": 1` at the top level. New keys

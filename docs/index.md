@@ -18,6 +18,11 @@ Start from the question you have, not from the file tree.
 | Watch metrics or add Prometheus alerts | [monitoring.md](monitoring.md) |
 | Run `doctor`, `diagnostics` or storage cleanup | [operations-cli.md](operations-cli.md) |
 | Move an existing server onto this image | [migration.md](migration.md) |
+| Import a world from another installation | [portable-bundles.md](portable-bundles.md) |
+| Pin exact mod bytes, or roll back a modpack | [mod-locks.md](mod-locks.md) |
+| Start from a profile, or preview config changes | [profiles.md](profiles.md) |
+| Measure backups, restores or a soak run | [benchmarks.md](benchmarks.md) |
+| Check what is supported and what is not | [compatibility.md](compatibility.md) |
 | Fix something that is broken | [troubleshooting.md](troubleshooting.md) |
 | Harden a public deployment | [security.md](security.md) |
 | Understand how the container works | [architecture.md](architecture.md) |
@@ -50,6 +55,11 @@ Start from the question you have, not from the file tree.
 | [remote-backup.md](remote-backup.md) | Offsite storage, credentials, encryption, retention, restore |
 | [monitoring.md](monitoring.md) | Metric semantics, endpoint, Prometheus/Grafana, warnings |
 | [operations-cli.md](operations-cli.md) | Doctor, diagnostics export, storage, crash brake, exit codes |
+| [portable-bundles.md](portable-bundles.md) | Importing other installations, server bundles, safety and rollback |
+| [mod-locks.md](mod-locks.md) | Lockfile format, pinned mode, rollback, retention |
+| [profiles.md](profiles.md) | Profiles, `config validate`, `config diff`, the wizard |
+| [benchmarks.md](benchmarks.md) | Synthetic benchmarks, soak harness, resource limits |
+| [compatibility.md](compatibility.md) | Supported vs unverified platforms, clients and sources |
 | [development/progress.md](development/progress.md) | Build history and decisions |
 | [development/launch-readiness.md](development/launch-readiness.md) | Independent-launch audit: changes, gap analysis, evidence |
 | [development/acceptance-server3.md](development/acceptance-server3.md) | Native acceptance transcript (historical) |

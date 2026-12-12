@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/porkmagus/conanexileslegacy/actions/workflows/ci.yml"><img src="https://github.com/porkmagus/conanexileslegacy/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
   <a href="https://github.com/porkmagus/conanexileslegacy/pkgs/container/conanexileslegacy"><img src="https://img.shields.io/badge/image-ghcr.io%2Fporkmagus%2Fconanexileslegacy%3Alatest-C98A3C?logo=docker&logoColor=white" alt="Container image: ghcr.io/porkmagus/conanexileslegacy:latest"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/published-1.1.0-C98A3C" alt="Published image: 1.1.0"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/published-1.2.0-C98A3C" alt="Published image: 1.2.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-E7DCC7" alt="License: MIT"></a>
   <a href="#requirements"><img src="https://img.shields.io/badge/platform-linux%2Famd64-2A3038" alt="Platform: linux/amd64"></a>
   <a href="https://github.com/porkmagus/conanexileslegacy/issues"><img src="https://img.shields.io/badge/support-issues-E7DCC7" alt="Support: GitHub issues"></a>
@@ -38,14 +38,14 @@
 > Legacy branch is unavailable rather than quietly installing Enhanced.
 
 > [!NOTE]
-> **Release status.** `ghcr.io/porkmagus/conanexileslegacy:latest` and `:1.1.0`
-> point at the same tested digest (`1.1.0-rc.1` was promoted byte-for-byte). The
-> v1.1 runtime is live. **v1.2 is in development on
-> `feat/v1.2-infrastructure`** and is not published: nothing in this README
-> claims v1.2 is released, and the candidate/native gates are listed in the
-> [release handoff](docs/development/v1.2-release-handoff.md). There is no GitHub
-> Release or git tag yet — the registry is the source of truth. Details:
-> [release checklist](docs/release-checklist.md).
+> **Release status.** `ghcr.io/porkmagus/conanexileslegacy:latest` and `:1.2.0`
+> point at the same tested digest, `sha256:450d4e3b90db…` (`1.2.0-rc.1` was
+> promoted byte-for-byte on 2026-12-12). `:1.1.0` and `:1.0.0` remain available.
+> **v1.3 is in development on `feat/v1.3-portability-maturity`** and is not
+> published: nothing in this README claims v1.3 is released, and what was and was
+> not verified is listed in the [v1.3 evidence log](docs/development/v1.3-evidence.md).
+> There is no GitHub Release or git tag yet — the registry is the source of truth.
+> Details: [release checklist](docs/release-checklist.md).
 
 ## Start here
 
@@ -131,7 +131,7 @@ docker compose up -d
 ```
 
 That pulls `ghcr.io/porkmagus/conanexileslegacy:latest`. To pin a version, set
-`image: ghcr.io/porkmagus/conanexileslegacy:1.1.0` in `docker-compose.yml`
+`image: ghcr.io/porkmagus/conanexileslegacy:1.2.0` in `docker-compose.yml`
 or override it in a local compose file. To build this branch instead:
 
 ```bash
@@ -171,6 +171,8 @@ players). Mods raise RAM and disk; back up before adding a large stack. The
 | <img src="assets/icon-backup.svg" width="38" alt="Backup icon"> **Backups that are consistent**<br>SQLite's backup API, per-file checksums, a manifest, retention, and an offline restore that writes a safety archive first. | <img src="assets/icon-automation.svg" width="38" alt="Automation icon"> **Player-aware maintenance**<br>Scheduled restarts that wait for an empty server, countdown announcements over RCON, deferral deadlines, and one coalesced plan per stop. |
 | <img src="assets/icon-health.svg" width="38" alt="Health icon"> **A health check that means something**<br>`healthy` requires the query port to answer. `docker stop` saves the world and tells you whether it could confirm the save. | <img src="assets/icon-security.svg" width="38" alt="Security icon"> **Non-root, secret-aware, boring logs**<br>The game runs as `PUID:PGID`, capabilities are dropped, secrets are redacted, and every line is timestamped. |
 | <img src="assets/icon-offsite.svg" width="38" alt="Offsite backup icon"> **Optional encrypted offsite copies**<br>The same verified archive to any S3-compatible bucket, with a completion manifest last, an idempotent retry, a durable queue and `age` encryption that fails closed. | <img src="assets/icon-metrics.svg" width="38" alt="Metrics icon"> **Read-only observability**<br>An optional loopback Prometheus endpoint, `conand doctor`, a redacted diagnostics export and advisory disk/memory/throttling warnings. Off by default. |
+| <img src="assets/icon-backup.svg" width="38" alt="Backup icon"> **Worlds move without drama**<br>Import a Windows, LinuxGSM or older-Docker world with a dry run, a safety archive and a journal; export a portable bundle with per-file hashes and a rollback path. | <img src="assets/icon-workshop.svg" width="38" alt="Workshop icon"> **Modpacks you can reproduce**<br>A versioned hash lock pins exact bytes, refuses a changed upstream item and keeps the previous generation; rollback targets survive cleanup. |
+| <img src="assets/icon-legacy.svg" width="38" alt="Legacy icon"> **Profiles, previews and a wizard**<br>Optional bootstrap profiles, `config validate` and a masked `config diff` that exits non-zero when something would change, plus a `.env` wizard that never prints a secret. | <img src="assets/icon-security.svg" width="38" alt="Security icon"> **Admin and repair that fail closed**<br>Validated RCON kick/ban/whitelist/broadcast, bounded install repair behind a backup, and a recovery drill that verifies a remote backup without touching the live world. |
 
 Also included: optional Discord webhook events, crash backoff
 with a hard brake, an update journal that refuses to launch a half-written
@@ -432,26 +434,31 @@ your edge.** This project cannot create those and does not promise them.
 | [Documentation map](docs/index.md) | [Configuration reference](docs/configuration.md) | [Mods and collections](docs/mods.md) | [Backups and restore](docs/backups-and-restore.md) |
 | [Architecture](docs/architecture.md) | [Security and secrets](docs/security.md) | [Automation and schedules](docs/automation.md) | [Troubleshooting](docs/troubleshooting.md) |
 | [Offsite backups](docs/remote-backup.md) | [Monitoring](docs/monitoring.md) | [Operator CLI](docs/operations-cli.md) | [Notifications](docs/notifications.md) |
-| [Release checklist](docs/release-checklist.md) | [Migration](docs/migration.md) | [Release runbook](docs/release-runbook.md) | [v1.2 handoff](docs/development/v1.2-release-handoff.md) |
+| [Release checklist](docs/release-checklist.md) | [Migration](docs/migration.md) | [Release runbook](docs/release-runbook.md) | [v1.3 handoff](docs/development/v1.3-release-handoff.md) |
+| [Portable bundles](docs/portable-bundles.md) | [Profiles and config UX](docs/profiles.md) | [Mod locks](docs/mod-locks.md) | [Compatibility](docs/compatibility.md) |
+| [Benchmarks and soak](docs/benchmarks.md) | | | |
 
 Development evidence and the v1.1 design contract live under
 [docs/development/](docs/development/).
 
 ## Project
 
-**Status: v1.1 released, v1.2 in development.** `1.1.0` (promoted
-byte-for-byte from `1.1.0-rc.1`) is the current image and `latest` points at it.
-It was exercised against the real Legacy depot on a native AMD64 host for
-install, configuration, Workshop, restart, crash recovery, save-on-stop and
-backup/restore. The v1.2 branch adds encrypted offsite backups, remote restore,
-metrics, doctor/diagnostics and storage management; it is **not published** and
-its native AMD64, provider and CI gates are listed in the
-[v1.2 handoff](docs/development/v1.2-release-handoff.md). Open v1.1 acceptance
+**Status: v1.2 released, v1.3 in development.** `1.2.0` (promoted byte-for-byte
+from `1.2.0-rc.1` on 2026-12-12) is the current image and `latest` points at the
+same digest, `sha256:450d4e3b90db…`. `1.1.0` and `1.0.0` remain published and
+pullable. The v1.1 runtime was exercised against the real Legacy depot on a
+native AMD64 host for install, configuration, Workshop, restart, crash recovery,
+save-on-stop and backup/restore; the v1.2 runtime adds encrypted offsite backups,
+remote restore, metrics, doctor/diagnostics and storage management. **v1.3 is not
+published**: it adds portability/bundles, mod locks, profiles, admin/repair, a
+recovery drill and the Ubuntu 26.04 / Wine 10 / Python 3.14 runtime on
+`feat/v1.3-portability-maturity`. Its gates — including the native AMD64 client,
+real-provider migration and a 24 h soak — are listed in the
+[v1.3 evidence log](docs/development/v1.3-evidence.md) and the
+[v1.3 handoff](docs/development/v1.3-release-handoff.md). Open v1.1 acceptance
 items are not code claims: a collection-backed live server joined by a modded
 Legacy client (V2), a real Discord delivery (V5), and a public server-browser
-listing. The v1.0 runtime remains published as `1.0.0`. Gates:
-[release checklist](docs/release-checklist.md#v11-gates). No gate is silently
-promoted to passed.
+listing. No gate is silently promoted to passed.
 
 - **Support:** [GitHub issues](https://github.com/porkmagus/conanexileslegacy/issues).
 - **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) — tests first, one

@@ -6,6 +6,10 @@ Three migrations are covered:
 2. from the first version of this fork (before the 1.0.0 rename),
 3. from a server that ran as root to this non-root runtime.
 
+A fourth path — importing a world from another installation or a hosting export,
+with a dry run and a rollback journal — is documented in
+[portable-bundles.md](portable-bundles.md).
+
 ## 2026-12 rename: repository, branch, image and volumes
 
 The project left the fork and became `porkmagus/conanexileslegacy` on `main`. If
