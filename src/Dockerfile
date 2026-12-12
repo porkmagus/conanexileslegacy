@@ -1,25 +1,74 @@
 # syntax=docker/dockerfile:1
 #
 # Conan Exiles Legacy (UE4) dedicated server, Windows depot through Wine.
-# Ubuntu 24.04 ships Wine 9.x, which is what this fork has been validated on.
-FROM ubuntu:24.04
+#
+# Base: Ubuntu 26.04 LTS "Resolute Raccoon", pinned by digest. The digest is the
+# identity; Dependabot bumps it and CI rebuilds the candidate before anything is
+# promoted. 24.04 remains reproducible with
+#   docker build --build-arg UBUNTU_IMAGE=ubuntu:24.04 ...
+# which is the control build for comparing userspace changes on one host/kernel.
+ARG UBUNTU_IMAGE=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
-ARG VERSION=1.2.0
+# --------------------------------------------------------------------------
+# Python dependencies: built once, installed into a root-owned venv, then
+# copied into the runtime image without pip, setuptools or a build toolchain.
+# --------------------------------------------------------------------------
+FROM ${UBUNTU_IMAGE} AS python-deps
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        python3 \
+        python3-venv \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt /tmp/requirements.txt
+RUN python3 -m venv /opt/conand/venv \
+    && /opt/conand/venv/bin/python -m pip install \
+        --disable-pip-version-check \
+        --no-cache-dir \
+        --require-hashes \
+        --only-binary=:all: \
+        -r /tmp/requirements.txt \
+    && rm -f /tmp/requirements.txt \
+    # The runtime never installs anything: drop pip, setuptools and their
+    # console scripts so they cannot be used to mutate the venv at runtime.
+    && rm -rf /opt/conand/venv/lib/python*/site-packages/pip \
+              /opt/conand/venv/lib/python*/site-packages/pip-* \
+              /opt/conand/venv/lib/python*/site-packages/setuptools \
+              /opt/conand/venv/lib/python*/site-packages/setuptools-* \
+              /opt/conand/venv/lib/python*/site-packages/_distutils_hack \
+              /opt/conand/venv/lib/python*/site-packages/pkg_resources \
+              /opt/conand/venv/bin/pip \
+              /opt/conand/venv/bin/pip3 \
+              /opt/conand/venv/bin/pip3.*
+
+# --------------------------------------------------------------------------
+# Runtime image
+# --------------------------------------------------------------------------
+FROM ${UBUNTU_IMAGE} AS runtime
+
+ARG VERSION=1.3.0
 ARG REVISION=unknown
 ARG CREATED=unknown
 
 LABEL org.opencontainers.image.title="Conan Exiles Legacy — Dedicated Server for Docker" \
-      org.opencontainers.image.description="Legacy (UE4) Conan Exiles dedicated server under Wine: verified Legacy installs, Workshop collections, atomic mod generations, player-aware scheduled restarts, WAL-safe local and encrypted offsite backups, read-only metrics and a real A2S health check." \
+      org.opencontainers.image.description="Legacy (UE4) Conan Exiles dedicated server under Wine: verified Legacy installs, portable server bundles, reproducible mod locks, configuration profiles, player-aware scheduled restarts, WAL-safe local and encrypted offsite backups, read-only metrics and a real A2S health check." \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.source="https://github.com/porkmagus/conanexileslegacy" \
       org.opencontainers.image.url="https://github.com/porkmagus/conanexileslegacy" \
       org.opencontainers.image.documentation="https://github.com/porkmagus/conanexileslegacy#readme" \
-      org.opencontainers.image.base.name="docker.io/library/ubuntu:24.04" \
+      org.opencontainers.image.base.name="docker.io/library/ubuntu:26.04" \
+      org.opencontainers.image.base.digest="sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd" \
       org.opencontainers.image.vendor="Porkmagus" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.created="${CREATED}"
 
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG DEBIAN_FRONTEND=noninteractive
 ARG STEAMCMD_URL=https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz
 
@@ -31,10 +80,13 @@ ENV LANG=C.UTF-8 \
     WINEARCH=win64 \
     WINEDEBUG=-all \
     WINEDLLOVERRIDES="mscoree,mshtml=" \
-    PATH=/opt/steamcmd:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    PYTHONPATH=/opt/conand \
+    PATH=/opt/conand/venv/bin:/opt/steamcmd:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # Only what the runtime needs: Wine, a headless X server, Python and SteamCMD's
-# 32-bit loader. No VNC, no Redis, no supervisor, no crudini.
+# 32-bit loader. No VNC, no Redis, no supervisor, no crudini, no pip.
+# Wine 10 is Ubuntu's security-maintained stable; see
+# docs/development/v1.3-dependencies.md for the WineHQ comparison.
 # hadolint ignore=DL3008,DL3015
 RUN dpkg --add-architecture i386 \
     && apt-get update \
@@ -47,7 +99,6 @@ RUN dpkg --add-architecture i386 \
         locales \
         procps \
         python3 \
-        python3-pip \
         sqlite3 \
         tzdata \
         xauth \
@@ -63,18 +114,18 @@ RUN dpkg --add-architecture i386 \
 
 RUN useradd --system --create-home --user-group --shell /usr/sbin/nologin conan \
     && mkdir -p /opt/steamcmd /conanexiles /backups /run/conand /var/lib/conand \
-    && curl --fail --silent --show-error --location --retry 3 "$STEAMCMD_URL" \
+    && curl --fail --silent --show-error --location \
+        --proto '=https' --tlsv1.2 \
+        --retry 3 --retry-all-errors \
+        "$STEAMCMD_URL" \
         | tar --extract --gzip --directory /opt/steamcmd \
     && chown -R conan:conan /opt/steamcmd /conanexiles /backups /home/conan /var/lib/conand
 
-WORKDIR /
-# Runtime dependencies are hash-locked; see src/requirements.txt. They are only
-# imported when the matching feature is enabled.
-COPY requirements.txt /tmp/requirements.txt
-RUN python3 -m pip install --no-cache-dir --require-hashes --break-system-packages \
-        --disable-pip-version-check -r /tmp/requirements.txt \
-    && rm -f /tmp/requirements.txt
+# Runtime dependencies are hash-locked and pre-installed; nothing is installed
+# at runtime and no service user can write to the venv.
+COPY --from=python-deps /opt/conand/venv /opt/conand/venv
 
+WORKDIR /
 COPY cond /opt/conand/cond
 COPY bin/conand /usr/local/bin/conand
 COPY usr/bin/rconcli /usr/bin/rconcli
@@ -83,7 +134,9 @@ COPY install.txt /install.txt
 
 RUN chmod 0755 /entrypoint.sh /usr/local/bin/conand /usr/bin/rconcli \
     && python3 -c "import sys; sys.path.insert(0, '/opt/conand'); import cond.cli" \
-    && /usr/local/bin/conand --version
+    && python3 -c "import boto3, prometheus_client" \
+    && /usr/local/bin/conand --version \
+    && test -w /conanexiles && test -w /backups
 
 VOLUME ["/conanexiles", "/wine", "/backups"]
 EXPOSE 7777/udp 7778/udp 27015/udp 25575/tcp

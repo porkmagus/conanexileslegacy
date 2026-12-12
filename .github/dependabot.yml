@@ -1,17 +1,33 @@
 version: 2
 updates:
+  # Actions are audited for native Node24 and current maintained majors; weekly
+  # discovery keeps them moving without a manual sweep.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "monthly"
+      interval: "weekly"
     commit-message:
       prefix: "ci"
     labels: ["dependencies", "ci"]
 
+  # The image definition only: base digest, apt packages Dependabot can see, and
+  # the Dockerfile itself. A base-digest bump builds a new candidate; it never
+  # publishes one.
   - package-ecosystem: "docker"
     directory: "/src"
     schedule:
-      interval: "monthly"
+      interval: "weekly"
     commit-message:
       prefix: "docker"
     labels: ["dependencies", "docker"]
+
+  # Hash-locked Python runtime dependencies. Dependabot updates the version and
+  # the matching hash together; CI installs with --require-hashes, so a partial
+  # update fails instead of silently weakening the lock.
+  - package-ecosystem: "pip"
+    directory: "/src"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "deps"
+    labels: ["dependencies", "python"]

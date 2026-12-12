@@ -1,0 +1,10 @@
+# Direct runtime dependencies. `src/requirements.txt` is the compiled lock with
+# hashes and transitive pinning; regenerate it with:
+#
+#   uv pip compile src/requirements.in --generate-hashes --python-version 3.12 \
+#     -o src/requirements.txt
+#
+# Only features that are enabled import these; the default Compose stack does
+# not need either of them.
+boto3==1.44.23        # S3-compatible offsite backups
+prometheus-client==0.26.0  # optional /metrics endpoint

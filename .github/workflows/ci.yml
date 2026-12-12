@@ -163,6 +163,40 @@ jobs:
           docker run --rm --platform linux/amd64 "$IMAGE" --version
           docker image inspect "$IMAGE" --format '{{json .Config.Healthcheck}}' | grep -q healthcheck
 
+      # The userspace change (24.04 -> 26.04, Wine 9 -> 10, Python 3.12 -> 3.14)
+      # is measured against a control build of the same Dockerfile. The control
+      # is not published and is not a support claim: it exists so the comparison
+      # in docs/development/v1.3-evidence.md is reproducible on one host/kernel.
+      - name: Build the 24.04 control image
+        run: docker build --platform linux/amd64 --build-arg UBUNTU_IMAGE=ubuntu:24.04 -t "$IMAGE-control" ./src
+
+      - name: Runtime inventory (candidate and control)
+        run: |
+          set -euo pipefail
+          {
+            for tag in "$IMAGE" "$IMAGE-control"; do
+              echo "### $tag"
+              docker image inspect "$tag" --format 'image_size_bytes={{.Size}}'
+              docker run --rm --platform linux/amd64 --entrypoint bash "$tag" -c '
+                . /etc/os-release; echo "os=$PRETTY_NAME"; echo "version_id=$VERSION_ID"
+                echo "python=$(python3 -V 2>&1)"
+                echo "wine=$(wine --version 2>&1)"
+                echo "age=$(age --version 2>&1)"
+                echo "sqlite=$(sqlite3 --version | cut -d" " -f1)"
+                echo "steamcmd=$(test -f /opt/steamcmd/steamcmd.sh && echo present || echo missing)"
+                dpkg-query -W python3 wine wine64 wine32 lib32gcc-s1 lib32stdc++6 xvfb xauth age sqlite3 curl tar gzip 2>/dev/null | sort
+              '
+              echo
+            done
+          } | tee runtime-inventory.txt
+
+      - name: Upload the runtime inventory
+        uses: actions/upload-artifact@v6
+        with:
+          name: runtime-inventory
+          path: runtime-inventory.txt
+          retention-days: 90
+
       - name: Runtime dependencies and age are present in the image
         run: |
           set -euo pipefail
