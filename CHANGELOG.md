@@ -8,9 +8,10 @@ All notable changes to this project are documented here. Format loosely follows
 The speed/stability/efficiency pass: five workstreams integrated on
 `feat/speed-stability-pass` — supervisor/worker robustness, workshop integrity
 and startup efficiency, backup/remote/retention integrity, observability, and a
-benchmark schema plus soak instrument. Everything below is backed by new unit
-tests (512 → 614 green on Python 3.12 and 3.14). The evidence record, gate
-statuses and measured numbers are in
+benchmark schema plus soak instrument — plus a build/dependency audit (Agent F,
+§9 of the evidence log). Everything below is backed by new unit tests (512 →
+614 green on Python 3.12 and 3.14, 617 with Agent F's three). The evidence
+record, gate statuses and measured numbers are in
 [docs/development/speed-stability-evidence.md](docs/development/speed-stability-evidence.md);
 the one observable behaviour change is flagged in
 [docs/compatibility.md](docs/compatibility.md).
@@ -99,8 +100,20 @@ the one observable behaviour change is flagged in
 - **Reproducible backup-pipeline benchmark** (`tools/bench_backup.py`).
 - **Engine/Wine research record** with tick-rate and variant-qualification
   measurement protocols (`docs/development/engine-wine-research.md`).
-- **pending (Agent F)** — build/dependencies workstream in flight; its entries
-  land when that report closes.
+- **On-demand comparative image scans** (`.github/workflows/scan-compare.yml`,
+  dispatch-only and non-blocking): Trivy scans of any two published image refs
+  with a new/fixed-CVE diff in the run summary plus one pip-audit; nothing is
+  built, pushed or gated. `wine-variants.yml` lost its stale branch trigger and
+  now reaches shell only through `env:` values.
+
+### Security
+
+- **All 31 code-scanning alerts are dispositioned** (29 fixed on 2026-12-12 —
+  22 by the Dockerfile's `apt-get upgrade` build, 7 by the pebble removal — and
+  2 dismissed `won't fix` with evidence; see
+  [the evidence log](docs/development/speed-stability-evidence.md) §9). All
+  eight `src/requirements.txt` pins are current and every `--hash` matches the
+  published wheel.
 
 ## 1.3.0 — Unreleased
 
