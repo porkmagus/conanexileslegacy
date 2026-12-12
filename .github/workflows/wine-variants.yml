@@ -6,6 +6,10 @@ name: Wine variants (experimental)
 # It never pushes an image.
 
 on:
+  # Branch-scoped so the experiments can run before this file exists on main.
+  # After merge the branch disappears and weekly/dispatch remain.
+  push:
+    branches: ["fix/v1.3-final-hardening"]
   workflow_dispatch:
   schedule:
     - cron: "41 4 * * 2"
