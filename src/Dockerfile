@@ -169,11 +169,15 @@ COPY usr/bin/rconcli /usr/bin/rconcli
 COPY entrypoint.sh /entrypoint.sh
 COPY install.txt /install.txt
 
+# `conand doctor` reports the base reference from /etc/conand-image.json, which
+# this RUN writes from the build arguments (no registry access at runtime).
 RUN chmod 0755 /entrypoint.sh /usr/local/bin/conand /usr/bin/rconcli \
     && python3 -c "import sys; sys.path.insert(0, '/opt/conand'); import cond.cli" \
     && python3 -c "import boto3, prometheus_client" \
     && /usr/local/bin/conand --version \
-    && test -w /conanexiles && test -w /backups
+    && test -w /conanexiles && test -w /backups \
+    && printf '{"base_name":"%s","base_digest":"%s","version":"%s","revision":"%s"}\n' \
+        "$BASE_NAME" "$BASE_DIGEST" "$VERSION" "$REVISION" > /etc/conand-image.json
 
 VOLUME ["/conanexiles", "/wine", "/backups"]
 EXPOSE 7777/udp 7778/udp 27015/udp 25575/tcp

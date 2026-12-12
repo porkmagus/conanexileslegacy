@@ -10,7 +10,7 @@ from pathlib import Path
 
 from conftest import create_install
 
-from cond.doctor import FAIL, NA, PASS, WARN, run
+from cond.doctor import FAIL, NA, PASS, UNKNOWN, WARN, Report, _check_image, run
 from cond.paths import Paths
 
 
@@ -27,6 +27,36 @@ def world(paths: Paths) -> Path:
 
 def by_id(report):
     return {check.id: check for check in report.checks}
+
+
+def test_image_provenance_reports_the_build_base(tmp_path: Path) -> None:
+    report = Report()
+
+    _check_image(report, tmp_path / "absent.json")
+    assert report.checks[-1].status == NA
+
+    image = tmp_path / "conand-image.json"
+    image.write_text(
+        json.dumps(
+            {
+                "base_name": "ubuntu:26.04",
+                "base_digest": "sha256:" + "a" * 64,
+                "version": "1.3.0",
+                "revision": "abc123def4567890",
+            }
+        ),
+        encoding="utf-8",
+    )
+    _check_image(report, image)
+    check = report.checks[-1]
+    assert check.status == PASS
+    assert "ubuntu:26.04" in check.detail
+    assert "1.3.0" in check.detail
+    assert "abc123def456" in check.detail
+
+    image.write_text("{not json", encoding="utf-8")
+    _check_image(report, image)
+    assert report.checks[-1].status == UNKNOWN
 
 
 def test_architecture_is_enforced(paths, make_settings, log, monkeypatch):

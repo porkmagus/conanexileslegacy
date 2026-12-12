@@ -62,8 +62,9 @@ volumes and CLI contracts are unchanged.
 
 ### Verification
 
-- 488 unit tests (78 new), `ruff`, `compileall`, docs/compose/workflow checks and
-  shellcheck pass locally.
+- 491 unit tests (78 feature tests + 3 tool tests), `ruff`, `compileall`,
+  docs/compose/workflow checks and shellcheck pass locally; CI runs the suite on
+  Python 3.12 and 3.14.
 - Native image build, container suite, real-S3 drill and a native client remain
   gates; see `docs/development/v1.3-evidence.md` for exactly what was and was not
   observed.
