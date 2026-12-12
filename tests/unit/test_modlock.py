@@ -215,3 +215,22 @@ def test_envcfg_rejects_lockfile_with_other_selection_and_missing_file(tmp_path:
         )
     with pytest.raises(ConfigError, match="MOD_LOCK_FILE"):
         load_settings({"ADMIN_PASSWORD": "admin-secret-1", "MOD_LOCK_FILE": str(tmp_path / "missing.json")})
+
+
+def test_verify_generation_rejects_symlinked_entries(
+    paths: Paths, fake_steam: FakeSteam, log: Logger
+) -> None:
+    """Even a byte-identical symlink is not a retained pak file."""
+    generation = _activate(_manager(paths, fake_steam, log))
+    assert generation is not None
+    pak = generation.directory / "111" / "mod_111.pak"
+    original = pak.read_bytes()
+    copy = paths.root / "copy.pak"
+    copy.write_bytes(original)
+    pak.unlink()
+    pak.symlink_to(copy)
+
+    with pytest.raises(ModsError, match="regular"):
+        verify_generation(paths, generation.generation_id)
+    with pytest.raises(ModsError, match="regular"):
+        rollback(paths, log, generation.generation_id)
