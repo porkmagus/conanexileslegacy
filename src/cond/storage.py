@@ -222,6 +222,9 @@ def _orphans(paths: Paths, *, now: float) -> dict[str, Any]:
 def _candidates(settings: Settings, paths: Paths, now: float) -> list[Candidate]:
     candidates: list[Candidate] = []
     active = _active_generations(paths)
+    from .modlock import protected_generations
+
+    pinned = protected_generations(paths)
 
     # 1. Staging directories are always transient; keep recent ones.
     for entry, size in _entries(paths.staging_dir):
@@ -238,7 +241,7 @@ def _candidates(settings: Settings, paths: Paths, now: float) -> list[Candidate]
     generations = sorted(_generations(paths), key=lambda item: item[2], reverse=True)
     keep = max(1, settings.keep_generations)
     for entry, size, _mtime in generations[keep:]:
-        if entry.name in active:
+        if entry.name in active or entry.name in pinned:
             continue
         candidates.append(
             Candidate("mod-generation", str(entry), size, f"inactive generation beyond the newest {keep}")

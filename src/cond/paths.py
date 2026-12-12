@@ -146,6 +146,11 @@ class Paths:
         return self.state_dir / "mods-state.json"
 
     @property
+    def modlocks_dir(self) -> Path:
+        """Retained hash locks: they pin generations against cleanup."""
+        return self.state_dir / "mod-locks"
+
+    @property
     def maintenance_state(self) -> Path:
         """Last handled restart slot, so a reboot cannot replay an overdue restart."""
         return self.state_dir / "maintenance.json"

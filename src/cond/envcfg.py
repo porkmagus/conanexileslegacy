@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from .errors import ConfigError
 from .events import DEFAULT_CATEGORIES, parse_event_categories, validate_webhook_url
 from .maintenance import POLICIES
+from .profiles import PROFILES
 from .schedule import parse_days, parse_schedule
 
 _TRUE = {"1", "true", "yes", "on"}
@@ -63,6 +64,17 @@ class ModSelection:
     @property
     def empty(self) -> bool:
         return self.managed and not self.ids
+
+
+@dataclass(frozen=True)
+class ModLockSettings:
+    """Optional pinned lockfile. Disabled unless ``MOD_LOCK_FILE`` is set."""
+
+    path: str = ""
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.path)
 
 
 @dataclass(frozen=True)
@@ -162,9 +174,11 @@ class Settings:
     mod_allow_empty: bool = False
     mod_skip_unavailable: bool = False
     keep_generations: int = 2
+    mod_lock: ModLockSettings = field(default_factory=ModLockSettings)
     # automation
     auto_update: bool = True
     update_interval: int = 1800
+    profile: str | None = None
     backup_enabled: bool = True
     backup_interval: int = 21600
     backup_retention: int = 7
@@ -338,6 +352,26 @@ def parse_mod_ids(value: str | None) -> ModSelection:
         seen.add(number)
         ids.append(number)
     return ModSelection(managed=True, ids=tuple(ids))
+
+
+def _lock_ids(path: Path) -> tuple[int, ...]:
+    """Read only the ordered ids from a lockfile.
+
+    ``envcfg`` cannot import :mod:`cond.modlock` (which imports :mod:`cond.mods`,
+    which imports this module), so the two fields needed to build the selection
+    are validated here and the full lock is validated when the manager stages.
+    """
+    import json
+
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("lockfile must be a JSON object")
+    if int(data.get("schema", 0)) != 1:
+        raise ValueError(f"unsupported lockfile schema {data.get('schema')!r}")
+    ids = data.get("ids")
+    if not isinstance(ids, list) or not all(isinstance(item, int) and item > 0 for item in ids):
+        raise ValueError("lockfile ids must be a list of positive integers")
+    return tuple(int(item) for item in ids)
 
 
 def parse_collection_id(value: str) -> int:
@@ -681,12 +715,37 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     settings.mod_allow_empty = reader.flag("MOD_ALLOW_EMPTY", False)
     settings.mod_skip_unavailable = reader.flag("MOD_SKIP_UNAVAILABLE", False)
     settings.keep_generations = reader.integer("MOD_KEEP_GENERATIONS", 2, 1, 10)
+    lock_path = reader.text("MOD_LOCK_FILE", "")
+    if lock_path:
+        if mods_value is not None or collection_id is not None:
+            reader.errors.append(
+                "MOD_LOCK_FILE is mutually exclusive with MOD_IDS, MOD_COLLECTION_ID and CONANEXILES_MODS: "
+                "the lockfile is the source of truth for the pinned generation"
+            )
+        else:
+            try:
+                settings.mods = ModSelection(managed=True, ids=_lock_ids(Path(lock_path)), source="lock")
+            except (OSError, ValueError, TypeError) as error:
+                reader.errors.append(f"MOD_LOCK_FILE cannot be used: {error}")
+    settings.mod_lock = ModLockSettings(path=lock_path)
 
     settings.auto_update = reader.flag("AUTO_UPDATE", True)
     settings.update_interval = reader.integer("UPDATE_INTERVAL", 1800, 60, 86400 * 7)
     settings.backup_enabled = reader.flag("BACKUP_ENABLED", True)
     settings.backup_interval = reader.integer("BACKUP_INTERVAL", 21600, 300, 86400 * 30)
     settings.backup_retention = reader.integer("BACKUP_RETENTION", 7, 1, 365)
+
+    profile_value = env.get("SERVER_PROFILE")
+    if profile_value is not None:
+        profile_name = profile_value.strip().lower()
+        if not profile_name:
+            reader.warnings.append("SERVER_PROFILE is empty; no profile is applied")
+        elif profile_name not in PROFILES:
+            reader.errors.append(
+                f"SERVER_PROFILE must be one of {', '.join(PROFILES)}, got {profile_value!r}"
+            )
+        else:
+            settings.profile = profile_name
 
     # ---- automation: schedule and player policy -----------------------
     schedule_value = env.get("RESTART_SCHEDULE")
