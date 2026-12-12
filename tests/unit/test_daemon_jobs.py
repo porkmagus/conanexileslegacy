@@ -189,3 +189,64 @@ def test_maintenance_waits_for_a_running_backup(make_settings, paths, fake_steam
 
     assert called == [], "maintenance must not start while the backup writer is active"
     assert daemon._backup_deferred_since == 1000.0
+
+
+def _prepared(staging: Path) -> PreparedMods:
+    staging.mkdir(parents=True, exist_ok=True)
+    return PreparedMods(
+        staging=staging,
+        ids=(111,),
+        fingerprint="abc",
+        items=(),
+        skipped=(),
+        build="100",
+        created_at=time.time(),
+    )
+
+
+def test_dropped_results_release_their_staging(make_settings, paths, fake_steam, log, tmp_path) -> None:
+    daemon = _daemon(make_settings, paths, fake_steam, log)
+    staging = tmp_path / "prepared-drop"
+    result = JobResult(MODS_CHECK, True, value=ModCheckResult("manual", True, prepared=_prepared(staging)))
+
+    on_drop = daemon.worker._on_drop
+    assert on_drop is not None, "the daemon must hook result eviction"
+    on_drop(result)
+    assert not staging.exists(), "an evicted candidate must not leak its staging copy"
+
+
+def test_results_pending_at_shutdown_release_their_staging(make_settings, paths, fake_steam, log, tmp_path) -> None:
+    daemon = _daemon(make_settings, paths, fake_steam, log)
+    staging = tmp_path / "prepared-pending"
+    prepared = _prepared(staging)
+    daemon.worker.start()
+    try:
+        assert daemon.worker.submit(MODS_CHECK, lambda: ModCheckResult("manual", True, prepared=prepared)) is True
+        assert daemon.worker.wait_idle(2.0) is True
+    finally:
+        daemon._cleanup()
+    assert not staging.exists(), "a result nobody applied must still release its staging copy"
+    assert daemon.worker.poll() == [], "the pending result is drained exactly once"
+
+
+def test_a_busy_worker_delays_but_never_drops_a_scheduled_backup(
+    make_settings, paths, fake_steam, log, monkeypatch
+) -> None:
+    daemon = _daemon(make_settings, paths, fake_steam, log, backup_enabled=True)
+    daemon.state.state = State.READY.value
+    started = threading.Event()
+    release = threading.Event()
+    monkeypatch.setattr(daemon, "_create_backup", lambda reason: None)
+    daemon.worker.start()
+    try:
+        assert daemon.worker.submit(STEAM_CHECK, lambda: (started.set(), release.wait(2.0), "meta")[2]) is True
+        assert started.wait(1.0)
+        assert daemon._maybe_start_backup(daemon.timing.now_delay()) is False
+        assert daemon.next_backup == 0.0, "a refused submit must not push the due time forward"
+        release.set()
+        assert daemon.worker.wait_idle(2.0) is True
+        assert daemon._maybe_start_backup(daemon.timing.now_delay()) is True, "the next tick retries the backup"
+    finally:
+        release.set()
+        daemon.worker.wait_idle(2.0)
+        daemon.worker.stop(2.0)
