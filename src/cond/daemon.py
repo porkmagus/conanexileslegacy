@@ -1042,6 +1042,7 @@ class Daemon:
                 "cannot determine the player count; treating it as unknown",
                 reason=error.message,
             )
+            self._publish(players=None, max_players=None)
             return None
         self._publish(players=info.players, max_players=info.max_players)
         return info.players
@@ -1990,7 +1991,16 @@ class Daemon:
             info = self.querier("127.0.0.1", self.config_result.query_port, timeout=3.0, attempts=1)
         except A2SError as error:
             uptime = self.timing.now_delay() - self.started_at
-            self._publish(health_ok=False, health_checked_at=self.timing.wall(), health_error=error.message)
+            # The count is unknown while the query is failing: publishing the
+            # last known value as current would be a lie. Unknown is None, and
+            # it is never treated as zero anywhere downstream.
+            self._publish(
+                health_ok=False,
+                health_checked_at=self.timing.wall(),
+                health_error=error.message,
+                players=None,
+                max_players=None,
+            )
             if self.state.state == State.READY:
                 self._enter(State.DEGRADED, "query port stopped answering")
             elif uptime < self.settings.startup_timeout:

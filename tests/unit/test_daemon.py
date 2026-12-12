@@ -643,6 +643,18 @@ def test_shutdown_report_carries_an_unconfirmed_save(prepared, make_settings, lo
     assert daemon._stop_game("container stop") is False, "never claim a save that was not confirmed"
 
 
+def test_failed_query_reports_unknown_players_not_stale_counts(prepared, make_settings, log, fake_steam):
+    querier = Querier()
+    daemon = build_daemon(prepared, make_settings(health_interval=2), log, fake_steam, querier)
+    thread = start(daemon)
+    wait_for(prepared, lambda value: value.state == State.READY.value and value.players == 1)
+    querier.ok = False
+    state = wait_for(prepared, lambda value: value.health_ok is False, timeout=20)
+    assert state.players is None, "a stale player count must not be presented as current"
+    assert state.max_players is None
+    stop(daemon, thread, paths=prepared)
+
+
 class _StubChild:
     def __init__(self, argv, env, cwd, log) -> None:
         self.argv = argv
