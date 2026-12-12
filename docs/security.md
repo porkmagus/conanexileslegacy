@@ -77,16 +77,32 @@ three UDP ports.
 
 ## Supply chain
 
-- Base image: `ubuntu:24.04`, not `latest` of anything.
-- Wine: the distribution's Wine 9.x packages, installed at build time.
-- SteamCMD: downloaded from Valve's CDN at image build, then self-updates at
-  runtime inside `/opt/steamcmd`.
-- GitHub Actions are pinned to major versions and used with `permissions:
-  contents: read` except the publish job, which has `packages: write` and runs in
-  a protected `release` environment. No workflow uses `pull_request_target` or
-  exposes secrets to pull-request code.
-- The image build runs `trivy` (CRITICAL, fixed-only) in CI and reports the result
-  to code scanning. SBOM and provenance attestations are attached when publishing.
+- Base image: `ubuntu:26.04`, pinned by **digest** in the Dockerfile. The
+  `base.name`/`base.digest` OCI labels are build arguments and
+  `tools/check_base_labels.py` fails CI if they drift from the `FROM`
+  reference, so a Dependabot bump cannot leave a misleading label.
+- Wine: the distribution's Wine 10.x packages, installed at build time. The
+  WineHQ alternative is an explicit, non-default build argument.
+- SteamCMD: downloaded from Valve's CDN over HTTPS at image build, then
+  self-updates at runtime inside `/opt/steamcmd`. There is no upstream-published
+  checksum to pin; the build fails closed on a TLS or HTTP error.
+- Python dependencies: hash-locked in `src/requirements.txt`, installed with
+  `--require-hashes --only-binary=:all:` into a root-owned venv that no service
+  user can write to.
+- GitHub Actions are pinned to **major versions** (for example
+  `actions/checkout@v6`) and updated by weekly Dependabot, not to commit SHAs.
+  That is a deliberate tradeoff: SHA pins are immutable but go stale silently
+  unless an update bot rewrites them, and this repository has no such bot. Major
+  tags receive the maintainer's patch releases, `permissions:` is `contents:
+  read` everywhere except the publish job (which has `packages: write` behind
+  the protected `release` environment), and no workflow uses
+  `pull_request_target` or exposes secrets to pull-request code.
+- The image build runs `trivy` (CRITICAL, fixed-only) in CI, reports to code
+  scanning, and additionally scans the **published v1.2 image with the same
+  scanner and database date** so the comparison is visible in one artifact.
+  `pip-audit` audits the locked Python set. SBOM and provenance attestations are
+  attached when publishing; the weekly freshness build rebuilds from the same
+  digest and scans again without publishing anything.
 
 ## Hardening the deployment
 

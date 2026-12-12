@@ -8,6 +8,11 @@
 #   docker build --build-arg UBUNTU_IMAGE=ubuntu:24.04 ...
 # which is the control build for comparing userspace changes on one host/kernel.
 ARG UBUNTU_IMAGE=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+# The labels are separate arguments because Docker cannot split a reference
+# into name and digest. tools/check_base_labels.py fails the build if they drift
+# from UBUNTU_IMAGE, so a Dependabot digest bump cannot leave a lying label.
+ARG BASE_NAME=ubuntu:26.04
+ARG BASE_DIGEST=sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
 # --------------------------------------------------------------------------
 # Python dependencies: built once, installed into a root-owned venv, then
@@ -54,6 +59,10 @@ FROM ${UBUNTU_IMAGE} AS runtime
 ARG VERSION=1.3.0
 ARG REVISION=unknown
 ARG CREATED=unknown
+# Redeclared here so the values are in scope for LABEL: an ARG declared before
+# the first FROM is only available to FROM lines until it is redeclared.
+ARG BASE_NAME
+ARG BASE_DIGEST
 
 LABEL org.opencontainers.image.title="Conan Exiles Legacy — Dedicated Server for Docker" \
       org.opencontainers.image.description="Legacy (UE4) Conan Exiles dedicated server under Wine: verified Legacy installs, portable server bundles, reproducible mod locks, configuration profiles, player-aware scheduled restarts, WAL-safe local and encrypted offsite backups, read-only metrics and a real A2S health check." \
@@ -61,8 +70,8 @@ LABEL org.opencontainers.image.title="Conan Exiles Legacy — Dedicated Server f
       org.opencontainers.image.source="https://github.com/porkmagus/conanexileslegacy" \
       org.opencontainers.image.url="https://github.com/porkmagus/conanexileslegacy" \
       org.opencontainers.image.documentation="https://github.com/porkmagus/conanexileslegacy#readme" \
-      org.opencontainers.image.base.name="docker.io/library/ubuntu:26.04" \
-      org.opencontainers.image.base.digest="sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd" \
+      org.opencontainers.image.base.name="docker.io/library/${BASE_NAME}" \
+      org.opencontainers.image.base.digest="${BASE_DIGEST}" \
       org.opencontainers.image.vendor="Porkmagus" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
@@ -70,7 +79,19 @@ LABEL org.opencontainers.image.title="Conan Exiles Legacy — Dedicated Server f
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG DEBIAN_FRONTEND=noninteractive
-ARG STEAMCMD_URL=https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz
+ARG STEAMCMD_URL=https://steamcdn-a.akamaihd.net/client/steamcmd_linux.tar.gz
+# Wine selection. The default is the distribution's security-maintained build
+# with 32-bit Wine installed (the v1.2 behaviour). Both alternatives are
+# experimental and are not the default:
+#   WINE32=0      omit wine32:i386. Measured: 1.903 GB vs 2.682 GB (saves
+#                 779 MB) because it also drops the i386 dependency set; a win64
+#                 prefix and `wine cmd` work without it, but the real game is
+#                 unqualified, so this is not the default.
+#   WINE_FLAVOR=winehq  use WineHQ stable from its signed repository (resolute,
+#                 amd64-only). Measured installed size is larger than the distro
+#                 package, so it is not selected.
+ARG WINE_FLAVOR=distro
+ARG WINE32=1
 
 ENV LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
@@ -86,31 +107,41 @@ ENV LANG=C.UTF-8 \
 # Only what the runtime needs: Wine, a headless X server, Python and SteamCMD's
 # 32-bit loader. No VNC, no Redis, no supervisor, no crudini, no pip.
 # Wine 10 is Ubuntu's security-maintained stable; see
-# docs/development/v1.3-dependencies.md for the WineHQ comparison.
+# docs/development/v1.3-dependencies.md for the WineHQ comparison and measured
+# sizes.
 # hadolint ignore=DL3008,DL3015
-RUN dpkg --add-architecture i386 \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends \
-        age \
-        ca-certificates \
-        curl \
-        tar \
-        gzip \
-        locales \
-        procps \
-        python3 \
-        sqlite3 \
-        tzdata \
-        xauth \
-        xvfb \
-        wine \
-        wine64 \
-        wine32:i386 \
-        lib32gcc-s1 \
-        lib32stdc++6 \
-    && locale-gen C.UTF-8 \
-    && rm -rf /var/lib/apt/lists/* \
-    && ln -sf /usr/bin/wine /usr/local/bin/wine64
+RUN set -eux; \
+    case "$WINE_FLAVOR" in distro|winehq) ;; *) echo "unknown WINE_FLAVOR=$WINE_FLAVOR"; exit 1 ;; esac; \
+    case "$WINE32" in 0|1) ;; *) echo "WINE32 must be 0 or 1"; exit 1 ;; esac; \
+    dpkg --add-architecture i386; \
+    apt-get update; \
+    base="age ca-certificates curl tar gzip locales procps python3 sqlite3 tzdata xauth xvfb lib32gcc-s1 lib32stdc++6"; \
+    if [ "$WINE_FLAVOR" = "winehq" ]; then \
+        apt-get install -y --no-install-recommends $base gnupg; \
+        install -d -m 0755 /etc/apt/keyrings; \
+        curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+            https://dl.winehq.org/wine-builds/winehq.key \
+            | gpg --dearmor --yes -o /etc/apt/keyrings/winehq-archive.key; \
+        chmod 0644 /etc/apt/keyrings/winehq-archive.key; \
+        printf '%s\n' \
+            'Types: deb' \
+            'URIs: https://dl.winehq.org/wine-builds/ubuntu' \
+            'Suites: resolute' \
+            'Components: main' \
+            'Architectures: amd64' \
+            'Signed-By: /etc/apt/keyrings/winehq-archive.key' \
+            > /etc/apt/sources.list.d/winehq.sources; \
+        apt-get update; \
+        apt-get install -y --install-recommends winehq-stable; \
+    else \
+        packages="$base wine wine64"; \
+        if [ "$WINE32" = "1" ]; then packages="$packages wine32:i386"; fi; \
+        apt-get install -y --no-install-recommends $packages; \
+    fi; \
+    command -v wine >/dev/null || { echo "the selected Wine flavour did not install a wine command"; exit 1; }; \
+    locale-gen C.UTF-8; \
+    rm -rf /var/lib/apt/lists/*; \
+    ln -sf /usr/bin/wine /usr/local/bin/wine64
 
 RUN useradd --system --create-home --user-group --shell /usr/sbin/nologin conan \
     && mkdir -p /opt/steamcmd /conanexiles /backups /run/conand /var/lib/conand \

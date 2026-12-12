@@ -59,6 +59,44 @@ Those two are measured by CI on the native build, not by the synthetic harness:
 Both numbers belong in `docs/development/v1.3-evidence.md` with the host,
 kernel and image digest beside them.
 
+## Image size and layer attribution
+
+`tools/image_inventory.py` answers "why is this image this size" with three
+independent views of one image:
+
+```sh
+tools/image_inventory.py --image conanexileslegacy:ci --label candidate \
+  --json-out candidate.json --markdown-out candidate.md
+tools/image_inventory.py --image conanexileslegacy:ci-control --label control \
+  --compare-to candidate.json --json-out control.json
+```
+
+It records `docker image inspect` size and labels, every `docker history` layer
+with its unpacked size, `dpkg-query` `Installed-Size` for every package (name,
+version, architecture), the venv's installed distributions, and `du` of the
+directories that usually dominate (`libwine`, the venv, locale, man/doc, apt
+lists). Run it on the same host for every image being compared; the numbers are
+unpacked bytes, not registry transfer bytes.
+
+CI runs it for the 26.04 candidate and the 24.04 control on every build and
+uploads `image-attribution` (JSON + markdown). The 24.04 control is the same
+Dockerfile with `--build-arg UBUNTU_IMAGE=ubuntu:24.04`, built on the same
+runner, so a size difference is attributable to userspace and packaging rather
+than to the Dockerfile.
+
+The two Wine experiments are built and measured by the separate
+`Wine variants (experimental)` workflow:
+
+| Variant | Build argument | Measured size | Purpose |
+| --- | --- | --- | --- |
+| default | — | 2.682 GB | the supported build |
+| slim | `--build-arg WINE32=0` | **1.903 GB** (−779 MB) | omit `wine32:i386`; Wine prefix + `wine cmd` pass, game unqualified |
+| winehq | `--build-arg WINE_FLAVOR=winehq` | **2.413 GB** (−269 MB) | WineHQ stable 11; larger than slim, not selected |
+
+Both run `tools/wine_prefix_smoke.sh` inside the image (create a win64 prefix,
+run `wine cmd /c echo`). That is a Wine-level check, **not** a game test: the
+native gate is still required before either variant can become the default.
+
 ## Optional resource limits
 
 No limits are set by default. If you need them, Compose supports them without
