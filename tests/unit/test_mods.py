@@ -575,3 +575,43 @@ def test_algorithmic_work_counts_scale_linearly(paths, fake_steam, make_settings
         mods_module._copy_with_digest = real_copy
         mods_module.write_text_atomic = real_write
 
+
+# ---------------------------------------------------------------------------
+# staging scans inside SteamClient (owned here: these are mod pipeline scans)
+# ---------------------------------------------------------------------------
+from cond.steam import SteamClient  # noqa: E402
+
+
+def test_missing_items_counts_only_regular_pak_files(paths, make_settings, log, tmp_path):
+    """Uppercase pak names count; symlinked entries never count as produced."""
+    client = SteamClient(make_settings(), paths, log, binary="/bin/true")
+    content = tmp_path / "stage" / "steamapps" / "workshop" / "content" / "440900"
+    (content / "111").mkdir(parents=True)
+    (content / "111" / "MOD.PAK").write_bytes(b"x")
+    (content / "222").mkdir(parents=True)
+    (content / "222" / "link.pak").symlink_to(content / "111" / "MOD.PAK")
+    (content / "333").mkdir(parents=True)
+    assert client._missing_items((111, 222, 333), tmp_path / "stage") == [222, 333]
+
+def test_workshop_download_scans_missing_items_once(paths, make_settings, log, tmp_path):
+    """A clean batch must not re-walk the staged tree to rediscover the same answer."""
+    client = SteamClient(make_settings(), paths, log, binary="/bin/true")
+    scans: list[tuple[int, ...]] = []
+    real_missing = client._missing_items
+
+    def counting(ids, install_dir):
+        scans.append(tuple(ids))
+        return real_missing(ids, install_dir)
+
+    def fake_invoke(args, *, timeout, purpose):
+        content = install_dir / "steamapps" / "workshop" / "content" / "440900"
+        for mod_id in (111, 222):
+            item = content / str(mod_id)
+            item.mkdir(parents=True, exist_ok=True)
+            (item / f"mod_{mod_id}.pak").write_bytes(b"pak")
+
+    install_dir = tmp_path / "stage"
+    client._missing_items = counting  # type: ignore[method-assign]
+    client._invoke = fake_invoke  # type: ignore[method-assign]
+    client.workshop_download((111, 222), install_dir)
+    assert scans == [(111, 222)]

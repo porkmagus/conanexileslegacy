@@ -13,6 +13,7 @@ Everything that touches SteamCMD goes through :class:`SteamClient`, which
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from dataclasses import dataclass
@@ -250,6 +251,7 @@ class SteamClient:
         write_text_atomic(script_path, script, mode=0o600)
         attempts = max(1, self.settings.steam_retries + 1)
         last_error: SteamError | None = None
+        missing: list[int] | None = None
         for attempt in range(1, attempts + 1):
             try:
                 self._invoke(
@@ -268,8 +270,9 @@ class SteamClient:
             # The invocation worked; the remaining items failed on their own.
             # Stop repeating the whole batch (that is the 40-item restart loop).
             break
-
-        missing = self._missing_items(ids, install_dir)
+        if missing is None:
+            # Every attempt failed before anything could be scanned.
+            missing = self._missing_items(ids, install_dir)
         if missing and last_error is None and len(ids) > 1:
             failed: dict[int, str] = {}
             for mod_id in missing:
@@ -325,9 +328,33 @@ class SteamClient:
         missing: list[int] = []
         for item in ids:
             item_dir = content / str(item)
-            if not item_dir.is_dir() or not any(item_dir.glob("**/*.pak")):
+            if not SteamClient._has_regular_pak(item_dir):
                 missing.append(item)
         return missing
+
+    @staticmethod
+    def _has_regular_pak(item_dir: Path) -> bool:
+        """True when an item produced at least one real ``.pak`` file.
+
+        Mirrors ``ModManager.scan_staging``: whatever the case, and never
+        through a symlink, so "produced" here always means the bytes the mod
+        pipeline will stage and hash.
+        """
+        if not item_dir.is_dir() or item_dir.is_symlink():
+            return False
+        pending = [item_dir]
+        while pending:
+            current = pending.pop()
+            try:
+                with os.scandir(current) as entries:
+                    for entry in entries:
+                        if entry.name.lower().endswith(".pak") and entry.is_file(follow_symlinks=False):
+                            return True
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(Path(entry.path))
+            except OSError:  # pragma: no cover - a torn tree counts as produced-nothing
+                continue
+        return False
 
     def steamcmd_version(self) -> str:
         try:
