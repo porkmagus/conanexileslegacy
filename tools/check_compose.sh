@@ -60,15 +60,24 @@ expect_ok "deploy/portainer/stack.build.yml (with password)" \
     env ADMIN_PASSWORD=compose-check-password docker compose -f deploy/portainer/stack.build.yml config --quiet
 
 # ---- advanced examples ----------------------------------------------------
-for dir in examples/bind-mount examples/modded examples/multi-instance; do
-    # Deterministic env: example defaults plus a throwaway password, so a
-    # developer's local .env can never mask a broken example.
+for dir in examples/bind-mount examples/modded examples/multi-instance \
+    examples/s3-offsite examples/metrics; do
+    # Deterministic env: base defaults, then the example's own values, then a
+    # throwaway password, so a developer's local .env can never mask a broken
+    # example.
     cp .env.example "$dir/.env"
+    if [ -f "$dir/.env.example" ]; then
+        cat "$dir/.env.example" >> "$dir/.env"
+    fi
     printf 'ADMIN_PASSWORD=%s\n' "compose-check-password" >> "$dir/.env"
     expect_ok "$dir/docker-compose.yml" \
         docker compose --env-file "$dir/.env" -f "$dir/docker-compose.yml" config --quiet
     rm -f "$dir/.env"
 done
+
+# Overlay examples are not standalone stacks: they refine the canonical file.
+expect_ok "examples/resource-limits overlay" \
+    docker compose -f docker-compose.yml -f examples/resource-limits/docker-compose.yml config --quiet
 
 # ---- interpolation: custom ports reach the published mappings -------------
 custom="$scratch/custom.yml"
@@ -87,7 +96,8 @@ fi
 rcon_published=0
 for file in docker-compose.yml deploy/portainer/stack.yml deploy/portainer/stack.build.yml \
     examples/bind-mount/docker-compose.yml examples/modded/docker-compose.yml \
-    examples/multi-instance/docker-compose.yml; do
+    examples/multi-instance/docker-compose.yml examples/s3-offsite/docker-compose.yml \
+    examples/metrics/docker-compose.yml; do
     if grep -E '^\s*-\s*"?\$\{?RCON_PORT' "$file" | grep -v '^\s*#' >/dev/null 2>&1; then
         rcon_published=1
         printf '     %s publishes RCON\n' "$file"

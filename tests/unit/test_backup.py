@@ -245,3 +245,33 @@ def test_restore_creates_a_pre_restore_safety_copy(paths: Paths, make_settings, 
     mgr.restore(info.path)
     reasons = [path.name for path in paths.backups.iterdir() if "pre-restore" in path.name]
     assert reasons, "a pre-restore archive must be written"
+
+
+def test_two_backups_in_the_same_second_get_distinct_ids(paths, make_settings, log, monkeypatch):
+    """Identical content in one second must not share a remote prefix."""
+    import datetime as datetime_module
+
+    from cond import backup as backup_module
+
+    class FrozenDatetime(datetime_module.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime_module.datetime(2026, 1, 1, 12, 0, 0, tzinfo=tz)
+
+    monkeypatch.setattr(backup_module, "datetime", FrozenDatetime)
+    saved = paths.saved_dir
+    saved.mkdir(parents=True, exist_ok=True)
+    import sqlite3
+
+    connection = sqlite3.connect(saved / "game.db")
+    connection.execute("CREATE TABLE world (id INTEGER PRIMARY KEY)")
+    connection.commit()
+    connection.close()
+
+    manager = backup_module.BackupManager(make_settings(backup_enabled=True), paths, log)
+    first = manager.create(reason="manual")
+    second = manager.create(reason="manual")
+    assert first is not None and second is not None
+    assert first.path.name != second.path.name
+    assert first.backup_id != second.backup_id
+    assert first.backup_id.startswith("20260101T120000Z-")

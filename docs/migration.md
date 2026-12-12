@@ -219,3 +219,32 @@ Rollback is "stop the new stack, start the old one against the same volumes" —
 the runtime never migrates data in place, it only writes the specific INI keys it
 manages. Worlds are forward compatible with the old image because the database is
 the game's, not ours.
+
+## v1.1 → v1.2
+
+No data migration is required. Existing volumes, archives, INI files, mod
+generations and environment variables keep working; every v1.2 feature is
+disabled by default.
+
+```bash
+docker compose pull          # or change the image tag
+docker compose up -d
+```
+
+Then, only if you want the new capabilities:
+
+1. **Offsite backups** — add `BACKUP_REMOTE_*` (and optionally
+   `BACKUP_ENCRYPTION_*`) and recreate the container. Uploads begin with the next
+   scheduled/manual/pre-update backup. Existing local archives are not
+   re-uploaded automatically; use `conand backups list` and a manual restore/drill
+   if you need old ones offsite.
+2. **Metrics** — add `METRICS_*` and scrape `conan:9109` on a private network.
+3. **Diagnostics** — add `LOG_FILE` if you want `--include-logs` to have content.
+
+Rollback is symmetric: remove the new variables (or the `age` identity mount) and
+the v1.1 behaviour returns. `age` can stay installed; it is inert unless
+encryption is enabled. Old archives remain readable because the `backup_id` added
+to the manifest is additive and derived when absent.
+
+Do not point v1.2 at a v1.1 bucket prefix and enable retention on day one:
+list and verify first, then set `BACKUP_REMOTE_RETENTION`.

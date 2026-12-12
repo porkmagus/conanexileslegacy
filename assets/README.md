@@ -24,3 +24,13 @@ legible on both GitHub light and dark themes.
 
 The PNG is rendered from the SVG locally at 2× and downsampled to exactly
 1280×640 (LANCZOS). Regenerate it whenever the SVG changes.
+
+## v1.2 additions
+
+| File | Purpose |
+| --- | --- |
+| `icon-offsite.svg` | Offsite backup card in the README feature grid |
+| `icon-metrics.svg` | Metrics/observability card in the README feature grid |
+
+Both are original line artwork in the existing palette, MIT, with no game art or
+third-party marks. They exist only where the README has a feature to explain.

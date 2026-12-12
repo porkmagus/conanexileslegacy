@@ -155,6 +155,22 @@ class Paths:
         """Operator request file consumed by the running daemon (service-user owned)."""
         return self.state_dir / "maintenance-request.json"
 
+    # ---- v1.2 subsystems ----------------------------------------------
+    @property
+    def remote_queue(self) -> Path:
+        """Durable journal for pending/completed remote uploads."""
+        return self.state_dir / "remote-queue.json"
+
+    @property
+    def remote_work(self) -> Path:
+        """Bounded working directory for encryption and downloads (on /backups)."""
+        return self.backups / ".remote"
+
+    @property
+    def crash_state(self) -> Path:
+        """Persisted crash-loop brake, so an external restart cannot reset it."""
+        return self.state_dir / "crash-state.json"
+
     def ensure(self) -> None:
         for path in (
             self.root,

@@ -1,0 +1,70 @@
+# Conan Exiles Legacy + a private Prometheus scrape.
+#
+# Optional example. The game container publishes no metrics port on the host:
+# Prometheus reaches `conan:9109` over a dedicated Docker network. The game
+# ports are unchanged. Do not attach the monitoring network to anything that
+# does not need it.
+name: conanexileslegacy
+
+services:
+  conan:
+    image: ghcr.io/porkmagus/conanexileslegacy:latest
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 180s
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - .env
+    environment:
+      PINGER_PORT: "${PINGER_PORT:-7778}"
+      METRICS_ENABLED: "true"
+      METRICS_BIND: "0.0.0.0"
+      METRICS_PORT: "9109"
+      METRICS_SAMPLE_INTERVAL: "15"
+      RESOURCE_DISK_WARN_PERCENT: "${RESOURCE_DISK_WARN_PERCENT:-15}"
+      RESOURCE_MEMORY_WARN_PERCENT: "${RESOURCE_MEMORY_WARN_PERCENT:-90}"
+      RESOURCE_THROTTLE_WARN_PERCENT: "${RESOURCE_THROTTLE_WARN_PERCENT:-25}"
+      RESOURCE_ALERT_COOLDOWN: "3600"
+    ports:
+      - "${GAME_PORT:-7777}:${GAME_PORT:-7777}/udp"
+      - "${PINGER_PORT:-7778}:${PINGER_PORT:-7778}/udp"
+      - "${QUERY_PORT:-27015}:${QUERY_PORT:-27015}/udp"
+    volumes:
+      - legacy_data:/conanexiles
+      - legacy_wine:/wine
+      - legacy_backups:/backups
+    networks:
+      - game
+      - monitoring
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle=false
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts.yml:/etc/prometheus/alerts.yml:ro
+      - metrics_data:/prometheus
+    networks:
+      - monitoring
+
+volumes:
+  legacy_data:
+  legacy_wine:
+  legacy_backups:
+  metrics_data:
+
+networks:
+  game:
+  monitoring:

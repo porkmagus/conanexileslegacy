@@ -111,3 +111,31 @@ Open a private security advisory on the repository
 (`Security → Advisories → Report a vulnerability`) rather than a public issue.
 Include the version tag, the compose file shape (redact secrets) and steps to
 reproduce. This project has no bounty; it does have a maintainer who will answer.
+
+## Offsite backups and encryption (v1.2)
+
+* Credentials come from the standard AWS provider chain or from explicit
+  `*_FILE` inputs. They are never written to argv, logs, status output,
+  diagnostics or object keys, and `_FILE` values are read into the session
+  object rather than exported to child processes.
+* Use a bucket policy scoped to one prefix (`ListBucket` with an `s3:prefix`
+  condition, object actions only under that prefix). A restore-only host needs
+  `GetObject` and `ListBucket`, nothing else.
+* Client-side encryption uses `age` with an authenticated, streaming format.
+  The public recipient may live on an upload-only host; the private identity
+  should live only where restores happen. Losing the identity means losing the
+  backups — there is no recovery path and no vendor key escrow.
+* Encryption fails closed. If `age` or the recipient is unusable, uploads fail
+  and plaintext is never sent.
+* The completion manifest is plaintext metadata by design (sizes, checksums,
+  build, public recipient fingerprint). It contains no world data and no
+  credentials.
+* Remote retention is opt-in, prefix-scoped, manifest-driven, dry-run by
+  default, and never deletes unknown objects or in-flight uploads.
+* The metrics endpoint is read-only, has no authentication and binds to
+  loopback by default. It exposes no player names, IDs, IPs, paths or secrets.
+  If you expose it, isolate it on a monitoring network and put TLS and
+  authentication in a trusted reverse proxy.
+* Diagnostics exports are allowlists: no `.env`, raw environment, INI files,
+  world database, webhook URLs, passwords, access keys or player identifiers.
+  Logs are included only when explicitly requested, redacted and size-capped.

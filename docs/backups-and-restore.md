@@ -74,6 +74,13 @@ docker compose exec conan conand backups verify /backups/conanexiles-20260101T12
 Archives are mode `0600` inside `/backups`. Copy them off the host regularly;
 a backup on the same disk as the world is not a disaster plan.
 
+The runtime can do that copy for you: see
+[remote-backup.md](remote-backup.md) for optional S3-compatible offsite uploads,
+client-side `age` encryption, remote retention and restore onto a clean volume.
+Every archive carries a content-derived `backup_id` so the same file has the same
+identity locally and offsite; archives written by v1.0/v1.1 derive one when
+read.
+
 ## Restore
 
 Restore is deliberately manual and requires a stopped server:
@@ -124,6 +131,11 @@ docker compose stop
 docker compose run --rm conan restore /backups/<newest>.tar.gz --yes
 docker compose start
 ```
+
+If the only copy is offsite, do not start the server at all: restore the remote
+backup into the empty volume first (it installs the Legacy depot only when you
+pass `--install`), then start it. [remote-backup.md](remote-backup.md) has the
+exact sequence.
 
 You have only the archives, no container:
 

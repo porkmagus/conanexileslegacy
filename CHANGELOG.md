@@ -3,6 +3,92 @@
 All notable changes to this project are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer.
 
+## 1.2.0 — Unreleased
+
+Disaster recovery, observability and advanced administration. The v1.1 runtime is
+unchanged when none of the new variables are set: every feature below is opt-in,
+and the default Compose stack has the same service, ports and variables as
+before. Published stable remains `1.1.0` until the owner promotes the v1.2
+candidate; there is no release date or digest in this entry yet.
+
+### Added
+
+- **Encrypted offsite backups.** Optional S3-compatible storage
+  (`BACKUP_REMOTE_*`) extends the existing `BackupManager`: only a finalized,
+  locally verified archive is uploaded; the completion manifest is written last;
+  conditional writes make identical retries idempotent and different bytes under
+  the same key a hard failure; own SHA-256 metadata is used instead of ETags;
+  multipart uploads are aborted on failure. Tested against a real local
+  S3-compatible service in CI (`adobe/s3mock`, pinned).
+- **Durable upload queue.** A flock'd JSON journal on the data volume, with
+  backlog bounds, exponential backoff with jitter, restart reconciliation,
+  cross-process transfer locking, disk-pressure pausing, and local retention
+  protecting archives that are still pending.
+- **Client-side encryption.** Optional `age` encryption before upload
+  (`BACKUP_ENCRYPTION_*`), recipient/public-key and restore-identity separation,
+  plaintext checksum verification after decryption, and fail-closed behaviour:
+  plaintext is never uploaded when encryption is configured but unusable.
+- **Remote retention.** Opt-in, manifest-driven, prefix-scoped, dry-run by
+  default. Protects the newest N verified backups and in-flight uploads, refuses
+  to delete unknown objects, and deletes the archive before its manifest.
+- **Remote restore and recovery planning.** `conand recovery plan`,
+  `conand backups remote list|verify|sync|prune|restore`. Restore downloads to a
+  bounded private directory, verifies ciphertext and plaintext checksums,
+  reuses the existing member validation/SQLite check/pre-restore safety archive,
+  rehydrates managed Workshop mods, and can install the Legacy depot with an
+  explicit `--install` for a clean-volume recovery.
+- **Read-only metrics.** An optional sampler plus `GET /metrics`
+  (`METRICS_*`), disabled and loopback-bound by default. Covers runtime state,
+  A2S freshness, players (omitted when unknown, never fabricated), crashes,
+  maintenance, mods, local and remote backups, disk, process, cgroup v1/v2, PSI
+  and sample freshness. No player names, IDs, IPs, paths or secrets.
+- **Resource warnings.** Opt-in disk/memory/throttling thresholds with
+  hysteresis and cooldown. They log, notify and expose a metric; they never kill
+  or restart anything.
+- **`conand doctor`.** Structured pass/warn/fail/unknown/n/a checks with stable
+  exit codes and a JSON schema. Offline by default; `--online` adds bounded A2S
+  and loopback metric probes.
+- **`conand diagnostics export`.** A redacted, allowlisted, size-bounded support
+  bundle with per-file checksums; refuses to overwrite; never includes `.env`,
+  raw INI, the world database, webhook URLs, passwords, keys or player data.
+  `--include-logs` optionally adds a redacted runtime log (`LOG_FILE`).
+- **Storage reporting and cleanup.** `conand storage status` and
+  `conand storage cleanup [--dry-run|--yes]`, limited to stale staging, inactive
+  generations beyond the keep count and abandoned work directories.
+- **Persisted crash brake.** The 30-minute crash window and brake decision now
+  survive an external auto-healer restart; `conand crash-brake status|reset`
+  inspects and clears it, and the next start refuses to launch while it is
+  engaged.
+- **Additive status keys.** `query_port`, `health_latency`, `last_backup_*` and
+  `remote` are added to the state file; existing keys are unchanged.
+- **New notification categories.** `remote` and `resource`.
+
+### Changed
+
+- `backup_id` (`YYYYMMDDTHHMMSSZ-<payload-hash prefix>`) is added to the local
+  archive manifest. It is derived on read for v1.0/v1.1 archives.
+- The Docker image now installs `age`, `python3-pip` and hash-locked Python
+  dependencies from `src/requirements.txt` (`boto3`, `prometheus-client`).
+  Expected growth is about 35–40 MB; measured in the image build gate.
+- CI gains a pinned local S3-compatible integration job, an `age` install for
+  the unit job, and an image check that the runtime dependencies are importable.
+
+### Fixed
+
+- `conand status` now reports the effective query port from the state file
+  instead of assuming `27015` for the live A2S query.
+- Remote upload backlog and local retention can no longer delete an archive
+  before it was uploaded.
+
+### Security
+
+- No new inbound administrative command surface, no unauthenticated write
+  endpoint, and no extra published port in the default stack.
+- Remote credentials never appear in argv, logs, diagnostics, status output or
+  object keys; `_FILE` inputs are read into the client session, not exported.
+- Restore still refuses to run while the lifecycle lock is held and always
+  writes a pre-restore safety archive when a world exists.
+
 ## 1.1.0 — 2026-12-11
 
 Released as `1.1.0`, promoted byte-for-byte from `1.1.0-rc.1`. `latest`, `1.1.0`

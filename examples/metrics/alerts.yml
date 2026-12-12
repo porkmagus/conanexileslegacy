@@ -1,0 +1,84 @@
+# Alert rules for the metric names emitted by `conand metrics`.
+# Adjust thresholds to your world; every rule points at the metric's meaning.
+groups:
+  - name: conand
+    rules:
+      - alert: ConandRuntimeDown
+        expr: conand_up == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Conan Exiles Legacy runtime is not publishing state"
+
+      - alert: ConandServerNotReady
+        expr: conand_ready == 0 and conand_state{state="ready"} == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Runtime says ready but the query port is not answering"
+
+      - alert: ConandBackupStale
+        expr: conand_backup_age_seconds > 86400
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No local backup has completed in over 24 hours"
+
+      - alert: ConandBackupFailed
+        expr: conand_backup_last_ok == 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The last backup operation failed"
+
+      - alert: ConandRemoteBacklog
+        expr: conand_remote_queue_depth > 5
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Offsite upload backlog is not draining"
+
+      - alert: ConandRemoteFailures
+        expr: conand_remote_failed > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Offsite uploads exhausted their retries; run `conand backups remote sync`"
+
+      - alert: ConandDiskLow
+        expr: conand_disk_free_bytes{volume="backups"} / conand_disk_total_bytes{volume="backups"} < 0.15
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Backups volume is below 15% free"
+
+      - alert: ConandMemoryHigh
+        expr: conand_cgroup_memory_limit_bytes > 0 and conand_cgroup_memory_usage_bytes / conand_cgroup_memory_limit_bytes > 0.9
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Container memory is above 90% of its cgroup limit"
+
+      - alert: ConandThrottled
+        expr: conand_cgroup_cpu_throttled_periods_total / conand_cgroup_cpu_periods_total > 0.25
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CPU throttling is above 25% of periods"
+
+      - alert: ConandCrashLoop
+        expr: conand_recent_crashes >= 3
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Repeated game crashes; check the brake and the game log"

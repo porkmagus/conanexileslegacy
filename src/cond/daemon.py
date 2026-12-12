@@ -51,8 +51,10 @@ from zoneinfo import ZoneInfo
 from . import __version__
 from .a2s import ServerInfo
 from .a2s import query as default_a2s_query
-from .backup import BackupManager
+from .backup import ArchiveInfo, BackupManager
 from .config import ConfigResult, Configurator
+from .crashbrake import CrashBrake
+from .encryption import AgeCipher
 from .envcfg import ModSelection, Settings
 from .errors import (
     A2SError,
@@ -85,9 +87,12 @@ from .maintenance import (
     describe_reasons,
     next_threshold,
 )
+from .metrics import MetricsService, ResourceEvent
 from .mods import Generation, ModManager, ModPlan, read_mods_state, record_mods_failure
 from .paths import Paths
 from .rcon import broadcast as rcon_broadcast
+from .remote import S3Store
+from .remotequeue import RemoteQueue, RemoteUploader
 from .schedule import RestartSchedule, ScheduleState, local_iso, slot_key
 from .steam import SteamClient
 from .workshop import CollectionCache, ResolutionPolicy, ResolvedCollection, WorkshopClient
@@ -104,6 +109,7 @@ BACKOFF_MAX = 300.0
 SLOT_GRACE_SECONDS = 120.0
 DEFER_RETRY_SECONDS = 600.0
 DEFER_POLL_SECONDS = 5.0
+REMOTE_DRAIN_SECONDS = 15.0
 
 
 class State(StrEnum):
@@ -148,6 +154,13 @@ class RuntimeState:
     mods_state: dict[str, Any] | None = None
     notify: dict[str, Any] | None = None
     crashes: int = 0
+    query_port: int | None = None
+    health_latency: float | None = None
+    last_backup_at: float | None = None
+    last_backup_ok: bool | None = None
+    last_backup_bytes: int | None = None
+    last_backup_duration: float | None = None
+    remote: dict[str, Any] | None = None
     version_string: str = __version__
 
     def as_dict(self) -> dict[str, Any]:
@@ -226,6 +239,8 @@ class Daemon:
         notification: NotificationService | None = None,
         restart_schedule: RestartSchedule | None = None,
         schedule_state: ScheduleState | None = None,
+        remote_uploader: RemoteUploader | None = None,
+        metrics_service: MetricsService | None = None,
     ) -> None:
         self.settings = settings
         self.paths = paths
@@ -281,6 +296,135 @@ class Daemon:
         self.last_mod_plan: ModPlan | None = None
         self.last_collection: ResolvedCollection | None = None
         self._state_lock = threading.RLock()
+        self.brake = CrashBrake(
+            paths.crash_state,
+            log,
+            window=CRASH_WINDOW,
+            max_crashes=MAX_CRASHES,
+        )
+        self.remote_queue: RemoteQueue | None = None
+        self.remote_uploader: RemoteUploader | None = remote_uploader
+        self.metrics_service: MetricsService | None = metrics_service
+        self._build_optional_subsystems()
+
+    # ------------------------------------------------------------------
+    # optional subsystems (remote uploads, metrics)
+    # ------------------------------------------------------------------
+    def _build_optional_subsystems(self) -> None:
+        """Wire the opt-in features. Disabled features allocate nothing."""
+        if self.settings.remote.enabled and self.remote_uploader is None:
+            self.remote_queue = RemoteQueue(
+                self.paths.remote_queue,
+                self.log,
+                max_backlog=self.settings.remote.max_backlog,
+            )
+            store = S3Store(self.settings.remote, self.log)
+            cipher = None
+            if self.settings.encryption.enabled:
+                cipher = AgeCipher(self.settings.encryption, self.log)
+                try:
+                    cipher.require()
+                except Exception as error:  # fail closed, but keep the game running
+                    self.log.error(
+                        "client-side encryption is enabled but unavailable; uploads will fail closed",
+                        reason=getattr(error, "message", str(error)),
+                        hint=getattr(error, "hint", "") or "install age and set a valid recipient",
+                    )
+            self.remote_uploader = RemoteUploader(
+                self.settings.remote,
+                self.paths,
+                self.log,
+                self.remote_queue,
+                store,
+                cipher,
+                on_status=lambda stats: self._publish(remote=stats),
+                on_event=self._remote_event,
+            )
+            # Pending uploads must survive local retention until verified.
+            self.backups.protect_provider = self.remote_queue.protected_paths
+        if (
+            self.metrics_service is None
+            and (self.settings.metrics.enabled or self.settings.resources.any_warning)
+        ):
+            self.metrics_service = MetricsService(
+                self.settings.metrics,
+                self.settings.resources,
+                self.paths,
+                self.log,
+                state_provider=lambda: self.state.as_dict(),
+                remote_provider=(
+                    (lambda: self.remote_uploader.status()) if self.remote_uploader is not None else None
+                ),
+                on_event=self._resource_event,
+            )
+
+    def _start_observability(self) -> None:
+        if self.remote_uploader is not None:
+            self.remote_uploader.start()
+        if self.metrics_service is not None:
+            self.metrics_service.start()
+
+    def _stop_observability(self) -> None:
+        if self.metrics_service is not None:
+            self.metrics_service.stop()
+        if self.remote_uploader is not None:
+            self.remote_uploader.stop(drain=REMOTE_DRAIN_SECONDS)
+            self._publish(remote=self.remote_uploader.status())
+            # The final status must reach disk even if a write happened <5s ago.
+            self._write_state(force=True)
+
+    def _remote_event(self, kind: str, title: str, message: str) -> None:
+        try:
+            self._notify(
+                kind,
+                "remote",
+                title,
+                message,
+                severity="warning" if "failed" in title.lower() else "info",
+                fields=self._common_fields(),
+            )
+        except Exception:  # pragma: no cover - notifications must never break uploads
+            self.log.debug("could not emit a remote notification")
+
+    def _resource_event(self, event: ResourceEvent) -> None:
+        try:
+            self._notify(
+                "resource-warning" if event.active else "resource-recovered",
+                "resource",
+                "Resource warning" if event.active else "Resource recovered",
+                event.message,
+                severity="warning" if event.active else "info",
+                fields=self._common_fields(),
+                dedupe_key=f"resource:{event.kind}:{event.active}",
+            )
+        except Exception:  # pragma: no cover - notifications are best effort
+            self.log.debug("could not emit a resource notification")
+
+    def _create_backup(self, reason: str) -> ArchiveInfo | None:
+        """Create, record and (when configured) queue one backup for upload."""
+        started = time.monotonic()
+        try:
+            info = self.backups.create(reason=reason)
+        except BackupError:
+            self._publish(last_backup_at=self.timing.wall(), last_backup_ok=False)
+            raise
+        duration = round(time.monotonic() - started, 2)
+        self._publish(
+            last_backup_at=self.timing.wall(),
+            last_backup_ok=True,
+            last_backup_bytes=info.size if info is not None else None,
+            last_backup_duration=duration,
+        )
+        if info is not None and self.remote_uploader is not None:
+            queued = self.remote_uploader.enqueue(info)
+            if queued is None and self.settings.remote.queues(reason):
+                self.log.warn(
+                    "backup was not queued for offsite upload",
+                    archive=info.path.name,
+                    reason=reason,
+                    hint="check BACKUP_REMOTE_MAX_BACKLOG and the queue status",
+                )
+        return info
 
     # ------------------------------------------------------------------
     # state reporting
@@ -351,6 +495,7 @@ class Daemon:
                 self._log_environment()
                 self._start_notifications()
                 self._init_schedule()
+                self._start_observability()
                 return self._run_locked()
         except TimeoutError:
             self.log.error(
@@ -360,11 +505,34 @@ class Daemon:
             self._enter(State.FAILED, "lifecycle lock is held by another process")
             return 1
         finally:
+            self._stop_observability()
             self._cleanup()
             self._stop_notifications()
 
     def _run_locked(self) -> int:
         try:
+            brake = self.brake.prune()
+            if brake.locked:
+                self._publish(crashes=len(brake.crashes))
+                self.log.error(
+                    "crash-loop brake is engaged; refusing to launch",
+                    crashes=len(brake.crashes),
+                    reason=brake.reason,
+                    hint="fix the cause, then run `conand crash-brake reset` (or delete "
+                    "/conanexiles/.conand/crash-state.json)",
+                )
+                self._enter(State.DEGRADED, "crash loop; automation stopped")
+                self._notify(
+                    "crash-loop",
+                    "crash",
+                    "Crash loop brake engaged",
+                    "The runtime stopped launching after repeated crashes. "
+                    "Nothing will start until an operator resets the brake.",
+                    severity="error",
+                    fields=self._common_fields(Crashes=str(len(brake.crashes))),
+                    dedupe_key=f"crash-brake:{int(brake.locked_at or 0)}",
+                )
+                return 0
             if not self._prepare_install():
                 return 1
             if self.stop_requested:
@@ -408,6 +576,9 @@ class Daemon:
             schedule=len(self.settings.restart_schedule),
             player_policy=self.settings.maintenance_player_policy,
             notify=self.notification is not None,
+            remote="enabled" if self.settings.remote.enabled else "disabled",
+            metrics="enabled" if self.settings.metrics.enabled else "disabled",
+            encryption="enabled" if self.settings.encryption.enabled else "disabled",
         )
 
     # ------------------------------------------------------------------
@@ -853,7 +1024,7 @@ class Daemon:
             ):
                 reason = "pre-restart" if REASON_SCHEDULED in reasons else "pre-update"
                 try:
-                    info = self.backups.create(reason=reason)
+                    info = self._create_backup(reason)
                 except BackupError as error:
                     self.log.warn("pre-maintenance backup failed", reason=error.message)
                     self._notify(
@@ -1145,7 +1316,7 @@ class Daemon:
         try:
             if self.settings.backup_enabled and self.backups.has_world():
                 try:
-                    self.backups.create(reason="pre-update")
+                    self._create_backup("pre-update")
                 except BackupError as error:
                     self.log.warn("pre-update backup failed; continuing with the update", reason=error.message)
 
@@ -1209,6 +1380,7 @@ class Daemon:
         self.log.info("applying configuration")
         result = Configurator(self.settings, self.paths, self.log).apply()
         self.config_result = result
+        self._publish(query_port=result.query_port)
         for warning in result.warnings:
             self.log.warn(warning)
         return result
@@ -1632,15 +1804,15 @@ class Daemon:
         else:
             self.log.error("game process exited", code=exit_code)
         now = self.timing.now_delay()
-        self.crashes = [stamp for stamp in self.crashes if now - stamp < CRASH_WINDOW]
-        self.crashes.append(now)
-        self._publish(crashes=len(self.crashes))
-        if len(self.crashes) >= MAX_CRASHES:
+        count, locked = self.brake.record(self.timing.wall())
+        self._publish(crashes=count)
+        if locked:
             self.log.error(
                 "crash loop detected; automatic restarts stopped",
-                crashes=len(self.crashes),
+                crashes=count,
                 window_minutes=int(CRASH_WINDOW / 60),
-                hint="check the game log and the installed mods, then restart the container",
+                hint="check the game log and the installed mods, then run "
+                "`conand crash-brake reset` (the brake survives container restarts)",
             )
             self.crash_loop_locked = True
             self._enter(State.DEGRADED, "crash loop; automation stopped")
@@ -1648,16 +1820,18 @@ class Daemon:
                 "crash-loop",
                 "crash",
                 "Crash loop detected",
-                f"{len(self.crashes)} crashes within {int(CRASH_WINDOW / 60)} minutes; "
-                "automatic restarts stopped so the container stays inspectable.",
+                f"{count} crashes within {int(CRASH_WINDOW / 60)} minutes; automatic restarts "
+                "stopped so the container stays inspectable. The brake is persisted, so an "
+                "external restart will not reset it; run `conand crash-brake reset` after fixing "
+                "the cause.",
                 severity="error",
                 fields=self._common_fields(),
-                dedupe_key=f"crash-loop:{int(self.started_at)}",
+                dedupe_key=f"crash-brake:{int(now)}",
             )
             return False
 
-        delay = min(BACKOFF_MAX, BACKOFF_BASE * (2 ** (len(self.crashes) - 1)))
-        self.log.info("restarting after backoff", seconds=int(delay), attempt=len(self.crashes))
+        delay = min(BACKOFF_MAX, BACKOFF_BASE * (2 ** max(0, count - 1)))
+        self.log.info("restarting after backoff", seconds=int(delay), attempt=count)
         self._enter(State.DEGRADED, f"waiting {int(delay)}s before restart")
         deadline = now + delay
         while self.timing.now_delay() < deadline and not self.stop_requested:
@@ -1674,6 +1848,7 @@ class Daemon:
 
     def _health_check(self) -> None:
         assert self.child is not None
+        started = time.monotonic()
         try:
             info = self.querier("127.0.0.1", self.config_result.query_port, timeout=3.0, attempts=1)
         except A2SError as error:
@@ -1694,6 +1869,7 @@ class Daemon:
         self._publish(
             health_ok=True,
             health_checked_at=self.timing.wall(),
+            health_latency=round(time.monotonic() - started, 4),
             health_error=None,
             players=info.players,
             max_players=info.max_players,
@@ -1860,7 +2036,7 @@ class Daemon:
             self.log.debug("backup deferred; server is not in a running state", state=self.state.state)
             return
         try:
-            info = self.backups.create(reason="scheduled")
+            info = self._create_backup("scheduled")
         except BackupError as error:
             self.log.error("scheduled backup failed", reason=error.message)
             self._notify(
@@ -1895,7 +2071,7 @@ class Daemon:
         clean = self._stop_game("container stop")
         if self.settings.backup_enabled and self.backups.has_world():
             try:
-                self.backups.create(reason="shutdown")
+                self._create_backup("shutdown")
             except BackupError as error:
                 self.log.warn("shutdown backup failed", reason=error.message)
         self._enter(State.STOPPED, "clean save confirmed" if clean else "save not confirmed")

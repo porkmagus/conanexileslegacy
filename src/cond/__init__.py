@@ -4,7 +4,7 @@ A single Python process owns the container lifecycle: SteamCMD installs and
 updates, Workshop mod staging, world backups, and the game process itself.
 """
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 # Steam constants for the Legacy (UE4) dedicated server.
 APP_ID = 443030

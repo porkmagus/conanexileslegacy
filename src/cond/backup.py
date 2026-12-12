@@ -10,6 +10,7 @@ verifies, the server is stopped, and a fresh safety copy has been written.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import tarfile
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -29,6 +31,7 @@ from .fsutil import file_lock, free_bytes, human_bytes, lock_is_held
 from .log import Logger
 from .mods import sha256_file
 from .paths import Paths
+from .remote import backup_id_for
 
 SCHEMA = 1
 ARCHIVE_RE = re.compile(r"^conanexiles-(?P<stamp>\d{8}T\d{6}Z)-(?P<reason>[a-z][a-z0-9-]*)\.tar\.gz$")
@@ -46,6 +49,7 @@ class ArchiveInfo:
     build: str | None
     files: int
     mod_ids: tuple[int, ...] = ()
+    backup_id: str = ""
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -57,6 +61,7 @@ class ArchiveInfo:
             "build": self.build,
             "files": self.files,
             "mod_ids": list(self.mod_ids),
+            "backup_id": self.backup_id,
         }
 
 
@@ -68,6 +73,9 @@ class BackupManager:
         # Depth is per thread: two threads must queue on the file lock, while a
         # restore that calls create() for its safety copy must not deadlock.
         self._local = threading.local()
+        # Set by the daemon/CLI when remote backups are configured: pending
+        # uploads must survive local retention until they are verified.
+        self.protect_provider: Callable[[], set[Path]] | None = None
 
     # ---- discovery -------------------------------------------------------
     def _world_databases(self) -> list[Path]:
@@ -118,8 +126,24 @@ class BackupManager:
         payload.mkdir(parents=True, exist_ok=True)
         try:
             entries = self._stage_payload(payload)
+            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+            final = self.paths.backups / f"conanexiles-{stamp}-{reason}.tar.gz"
+            counter = 1
+            while final.exists():
+                final = self.paths.backups / f"conanexiles-{stamp}-{reason}-{counter}.tar.gz"
+                counter += 1
+            # The identity is derived from the payload entries and the chosen
+            # file name, both known before the archive is written. Identical
+            # content in the same second normally yields the same id, but a
+            # second backup of that second gets a distinct name and therefore a
+            # distinct id - two real backups can never share a remote prefix.
+            identity = hashlib.sha256(
+                (json.dumps(entries, sort_keys=True, separators=(",", ":")) + final.name).encode("utf-8")
+            ).hexdigest()
+            backup_id = backup_id_for(stamp, identity)
             manifest = {
                 "schema": SCHEMA,
+                "backup_id": backup_id,
                 "created_at": _utc_stamp(),
                 "reason": reason,
                 "build": _read_build(self.paths),
@@ -128,13 +152,6 @@ class BackupManager:
             }
             manifest_path = payload / MANIFEST_NAME
             manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-
-            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-            final = self.paths.backups / f"conanexiles-{stamp}-{reason}.tar.gz"
-            counter = 1
-            while final.exists():
-                final = self.paths.backups / f"conanexiles-{stamp}-{reason}-{counter}.tar.gz"
-                counter += 1
             temporary = self.paths.backups / f".tmp-{uuid.uuid4().hex}.tar.gz"
             self._write_archive(payload, temporary)
             os.replace(temporary, final)
@@ -152,6 +169,7 @@ class BackupManager:
                 build=manifest["build"],
                 files=len(entries),
                 mod_ids=tuple(manifest["mod_ids"]),
+                backup_id=backup_id,
             )
             self.log.info(
                 "backup created",
@@ -229,6 +247,11 @@ class BackupManager:
     def prune(self, *, protected: set[Path] | None = None) -> None:
         keep = max(1, self.settings.backup_retention)
         keep_paths = {path.resolve() for path in (protected or set())}
+        if self.protect_provider is not None:
+            try:
+                keep_paths |= {path.resolve() for path in self.protect_provider()}
+            except OSError:  # pragma: no cover - a broken provider must not stop a backup
+                self.log.warn("cannot read the pending-upload set; pruning with local rules only")
         archives = self.archives()
         for path in archives[keep:]:
             if path.resolve() in keep_paths:
@@ -280,6 +303,10 @@ class BackupManager:
                 if member.size != int(entry["size"]):
                     raise BackupError(f"{entry['path']} size mismatch inside archive")
         match = ARCHIVE_RE.match(archive.name)
+        backup_id = str(manifest.get("backup_id") or "")
+        if not backup_id:
+            stamp = match.group("stamp") if match else "unknown"
+            backup_id = backup_id_for(stamp, actual) if match else ""
         return ArchiveInfo(
             path=archive,
             reason=match.group("reason") if match else "unknown",
@@ -289,6 +316,7 @@ class BackupManager:
             build=manifest.get("build"),
             files=len(manifest.get("files", [])),
             mod_ids=tuple(int(item) for item in manifest.get("mod_ids", [])),
+            backup_id=backup_id,
         )
 
     # ---- restore ---------------------------------------------------------
@@ -350,6 +378,7 @@ class BackupManager:
                 sha256="unverified",
                 build=manifest.get("build"),
                 files=len(manifest.get("files", [])),
+                backup_id=str(manifest.get("backup_id") or ""),
             )
 
     def _integrity_check_tree(self, root: Path) -> None:

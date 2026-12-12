@@ -90,6 +90,56 @@ else is a configuration error.
 `SERVER_PASSWORD` and `RCON_PASSWORD` are taken verbatim (no trimming).
 `ADMIN_PASSWORD` must differ from both, and is never written to a log.
 
+## Optional subsystems (v1.2)
+
+All of these are off unless enabled. None of them is required by the default
+Compose stack, and none of them adds an exposed port by default.
+
+### Remote backups
+
+| Variable | Default | Accepted | Effect |
+| --- | --- | --- | --- |
+| `BACKUP_REMOTE_ENABLED` | `false` | boolean | Master switch for offsite uploads |
+| `BACKUP_REMOTE_ENDPOINT` | *(unset)* | `https://host[:port]` | Required when enabled; no credentials, path, query or fragment |
+| `BACKUP_REMOTE_BUCKET` | *(unset)* | S3 bucket name | Required when enabled; the runtime never creates it |
+| `BACKUP_REMOTE_PREFIX` | *(unset)* | `a/b/c` | Required; must be unique to this server |
+| `BACKUP_REMOTE_REGION` | `us-east-1` | region name, `auto` accepted | Signing region |
+| `BACKUP_REMOTE_PATH_STYLE` | `true` | boolean | Path-style addressing (most compatible) |
+| `BACKUP_REMOTE_TIMEOUT` | `30` | 5–600 | Connect/read timeout per request |
+| `BACKUP_REMOTE_RETRIES` | `4` | 0–10 | Transport retries per request |
+| `BACKUP_REMOTE_MAX_BACKLOG` | `20` | 1–200 | Refuse new uploads beyond this many unfinished |
+| `BACKUP_REMOTE_MIN_FREE_GB` | `2` | 0–1000 | Pause uploads below this on `/backups` (`0` disables) |
+| `BACKUP_REMOTE_RETENTION` | *(unset)* | 1–365 | Verified remote backups to keep; unset = never prune |
+| `BACKUP_REMOTE_QUEUE_REASONS` | `scheduled,manual,pre-update` | list | Local reasons uploaded automatically |
+| `BACKUP_REMOTE_ALLOW_HTTP` | `false` | boolean | Explicit opt-in for a trusted local/test endpoint |
+| `BACKUP_REMOTE_CA_BUNDLE` | *(unset)* | file path | Extra CA for a private endpoint |
+| `BACKUP_REMOTE_ACCESS_KEY_FILE` | *(unset)* | file path | Explicit credential; with the secret file, not the ambient key |
+| `BACKUP_REMOTE_SECRET_KEY_FILE` | *(unset)* | file path | Explicit secret file |
+| `BACKUP_REMOTE_SESSION_TOKEN_FILE` | *(unset)* | file path | Temporary session token file |
+
+Credentials otherwise come from the standard AWS chain. Encrypted uploads:
+
+| Variable | Default | Accepted | Effect |
+| --- | --- | --- | --- |
+| `BACKUP_ENCRYPTION_ENABLED` | `false` | boolean | Encrypt the archive before upload; fails closed |
+| `BACKUP_ENCRYPTION_RECIPIENT` | *(unset)* | `age1…` | Public recipient; mutually exclusive with the file input |
+| `BACKUP_ENCRYPTION_RECIPIENT_FILE` | *(unset)* | file path | Recipient read from a mounted file |
+| `BACKUP_ENCRYPTION_IDENTITY_FILE` | *(unset)* | file path | Private key used only to restore |
+
+### Metrics and resource warnings
+
+| Variable | Default | Accepted | Effect |
+| --- | --- | --- | --- |
+| `METRICS_ENABLED` | `false` | boolean | Serve `GET /metrics` |
+| `METRICS_BIND` | `127.0.0.1` | IP literal | Loopback by default; `0.0.0.0` only on a dedicated network |
+| `METRICS_PORT` | `9109` | 1–65535 | Must differ from game, pinger, query and RCON ports |
+| `METRICS_SAMPLE_INTERVAL` | `15` | 5–300 | Sampler period, seconds |
+| `RESOURCE_DISK_WARN_PERCENT` | *(unset)* | 1–100 | Warn below this free percentage on `/backups` |
+| `RESOURCE_MEMORY_WARN_PERCENT` | *(unset)* | 1–100 | Warn above this used percentage of the cgroup limit |
+| `RESOURCE_THROTTLE_WARN_PERCENT` | *(unset)* | 1–100 | Warn above this throttled-period ratio |
+| `RESOURCE_ALERT_COOLDOWN` | `3600` | 60–86400 | Minimum seconds between repeats of one warning |
+| `LOG_FILE` | *(unset)* | absolute path | Optional bounded rotating log for diagnostics |
+
 ### Ports
 
 `GAME_PORT` and `QUERY_PORT` are passed on the command line **and** written to

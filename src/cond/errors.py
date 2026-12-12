@@ -83,3 +83,27 @@ class WorkshopError(ConanError):
 class NotifyError(ConanError):
     code = "notify"
 
+
+class RemoteError(ConanError):
+    """An S3-compatible storage operation failed or was refused."""
+
+    code = "remote"
+
+
+class EncryptionError(ConanError):
+    """Client-side encryption is enabled but unavailable or failed."""
+
+    code = "encryption"
+
+
+class StorageError(ConanError):
+    """A storage report or cleanup operation was refused."""
+
+    code = "storage"
+
+
+class DiagnosticsError(ConanError):
+    """A diagnostic export could not be written safely."""
+
+    code = "diagnostics"
+

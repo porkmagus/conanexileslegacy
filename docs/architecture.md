@@ -23,6 +23,8 @@ conand serve
   ├─ health           → A2S query every HEALTH_INTERVAL
   ├─ updates          → only while the game is stopped
   ├─ backups          → SQLite snapshot API, archive + manifest
+  ├─ remote uploader  → one worker thread: journal → age → S3 (optional)
+  ├─ metrics          → one sampler thread + read-only HTTP endpoint (optional)
   └─ signals          → SIGTERM/SIGINT → bounded escalation
 ```
 
@@ -58,9 +60,11 @@ balancer or an operator actually has: **did the query port answer recently?**
 - `starting` is not healthy. A Wine process that has not loaded the world is
   exactly the failure a healthcheck must catch.
 - `degraded` is not healthy, but the process keeps running so you can inspect it.
-  Note that a manager which auto-heals unhealthy containers (Arcane, Watchtower,
-  a Swarm probe) will restart the container during a crash backoff and reset the
-  crash-loop brake; see `docs/troubleshooting.md`.
+  A manager which auto-heals unhealthy containers (Arcane, Watchtower, a Swarm
+  probe) can restart the container during a crash backoff, but the crash-loop
+  brake is persisted, so the restart does not reset it. The next start refuses
+  to launch until an operator runs `conand crash-brake reset`; see
+  `docs/operations-cli.md`.
 
 ## Failure design
 
@@ -86,10 +90,42 @@ sources of truth, and all three must agree before the server is launched.
 | --- | --- | --- |
 | `/conanexiles/.conand/locks/lifecycle.lock` | the running runtime | one owner per volume; restore refuses while held |
 | `/conanexiles/.conand/locks/steam.lock` | each SteamCMD invocation | no two SteamCMD runs, ever |
+| `/conanexiles/.conand/locks/backup.lock` | backup/restore | one snapshot or restore at a time |
+| `/conanexiles/.conand/locks/remote.lock` | the upload worker or a manual `remote sync` | one offsite transfer at a time across processes |
 | threads in one process | the main loop | update/backup/restart coordination |
 
 Locks are `flock` on a file: the kernel releases them when the holder dies, so a
 `docker kill` cannot leave a stale lock that blocks the next start.
+
+## Optional subsystems (v1.2)
+
+These are part of the same process, not sidecars, and every one of them is inert
+when disabled.
+
+| Module | Responsibility | Thread |
+| --- | --- | --- |
+| `remote.py` | S3 object contract, manifest, conditional writes, multipart, bounded I/O | caller |
+| `remotequeue.py` | durable upload journal, backoff, reconciliation, worker | one `remote-uploader` thread |
+| `encryption.py` | `age` invocation, ciphertext checks, fail-closed | worker or CLI |
+| `retention.py` | manifest-driven remote pruning | CLI |
+| `recovery.py` | recovery plan, download/decrypt/verify, mod rehydration | CLI |
+| `metrics.py` | sampler, immutable snapshot, exposition, endpoint, warnings | one `metrics-sampler` thread + HTTP threads |
+| `crashbrake.py` | persisted crash window and reset | lifecycle thread |
+| `doctor.py`, `diagnostics.py`, `storage.py` | read-only checks and reports | CLI |
+
+Design rules that keep this safe:
+
+* The upload worker never runs on the lifecycle/health tick thread and never
+  holds a lock across a transfer. It takes `remote.lock` for one operation, so a
+  manual `conand backups remote sync` cannot race it.
+* The queue journal is written under `flock` and an atomic rename. A `running`
+  entry left by a dead process becomes `pending` on the next start.
+* The metrics sampler is the only reader of `/proc`/`/sys`; a scrape renders the
+  last snapshot and cannot touch the game.
+* Local retention protects archives that are still pending upload, so a burst of
+  backups cannot prune an archive before it reaches remote storage.
+* A remote, metrics or notification failure never changes the game health state
+  and never stops the lifecycle loop.
 
 ## Why the game runs under Wine
 

@@ -1,0 +1,152 @@
+# Operator CLI: doctor, diagnostics, storage and the crash brake
+
+The `conand` commands that exist for operators all share three rules:
+
+* preview by default, mutate only with `--yes`;
+* `--json` for scripting, human output otherwise;
+* no command starts, stops or restarts the game, and no read-only command writes
+  to a volume.
+
+Run them through the container so the environment and volumes are the same:
+
+```bash
+docker compose exec conan conand <command>
+# or, while the server is stopped:
+docker compose run --rm conan <command>
+```
+
+Exit codes are stable: `0` success (warnings do not fail), `1` operational
+failure or at least one failed doctor check, `2` usage, `78` configuration.
+
+## `conand doctor`
+
+Read-only checks for architecture, process identity, volumes, disk, the Legacy
+marker/manifest/executable agreement, active mod files, backup integrity,
+maintenance state, port configuration, A2S freshness, resource limits, remote
+and encryption configuration, metrics, the crash brake and volume ownership.
+
+```bash
+docker compose exec conan conand doctor
+docker compose exec conan conand doctor --json
+docker compose exec conan conand doctor --online   # bounded A2S and loopback probes
+```
+
+Offline is the default. `--online` adds one A2S query and, if metrics are bound
+to loopback, one local HTTP request. Both are bounded by short timeouts.
+
+Statuses: `pass`, `warn`, `fail`, `unknown`, `n/a` (feature disabled or not
+installed — not a problem). The JSON schema:
+
+```json
+{
+  "schema": 1,
+  "version": "1.2.0",
+  "generated_at": 1797034492.69,
+  "exit_code": 0,
+  "summary": {"pass": 12, "warn": 1, "fail": 0, "unknown": 1, "n/a": 6},
+  "checks": [
+    {"id": "install", "title": "Legacy install", "status": "pass", "detail": "verified build 24269196", "hint": ""}
+  ]
+}
+```
+
+`--json` writes only JSON to stdout; entrypoint and runtime logs go to stderr.
+
+## `conand diagnostics export`
+
+Writes a small, redacted support bundle for review before sharing.
+
+```bash
+docker compose exec conan conand diagnostics export \
+  --output /backups/diagnostics-$(date +%Y%m%d).tar.gz
+docker compose exec conan conand diagnostics export --output /backups/diag.tar.gz --include-logs
+```
+
+Contents: `README.txt`, `manifest.json` (sizes and SHA-256 of every file),
+`version.json`, `settings.json` (sanitized allowlist), `status.json` (bounded
+state), `metrics.txt`, `doctor.json`, `backups.json`, `remote.json`, and —
+only with `--include-logs` — `logs/runtime.log`.
+
+Never included: `.env`, raw INI files, the world database, raw environment
+variables, webhook URLs, passwords, access keys, age identities, player names,
+player IDs or chat.
+
+The export refuses to overwrite an existing file, refuses a symlink target and
+refuses a missing parent directory. It is written with mode `0600`.
+
+`--include-logs` needs a runtime log to read. Set `LOG_FILE` in the container
+(for example `/var/lib/conand/conand.log`); the runtime keeps it bounded at 5 MB
+with one rotated file. Redaction removes known secret shapes (webhook URLs, AWS
+key ids, age identities, `password=`/`token=` values), but no redaction can know
+every detail of your deployment — read the bundle before sending it.
+
+## `conand metrics`
+
+Prints the exact Prometheus exposition text, or the snapshot as JSON:
+
+```bash
+docker compose exec conan conand metrics
+docker compose exec conan conand metrics --json
+```
+
+The command reads the state file and `/proc`/`/sys`; it does not query the game
+and does not start the HTTP endpoint. Metric semantics are in
+[monitoring.md](monitoring.md).
+
+## `conand storage status` and `conand storage cleanup`
+
+`status` reports bytes per volume, local archives, staging, generations, active
+generation names and abandoned work directories. It walks managed directories,
+so run it on demand rather than every minute.
+
+```bash
+docker compose exec conan conand storage status
+docker compose exec conan conand storage status --json
+```
+
+`cleanup` removes only artifacts the runtime manages:
+
+* staging directories older than six hours,
+* inactive mod generations beyond `MOD_KEEP_GENERATIONS` (never one referenced
+  by `modlist.txt`),
+* abandoned `.work-*`, `.tmp-*`, `.restore-*` directories older than 24 hours.
+
+It never deletes world databases, archives kept by retention, manual mods,
+active generations or unknown files. It refuses to run while the server owns the
+volume or a backup/restore holds the backup lock. The default is a dry run:
+
+```bash
+docker compose exec conan conand storage cleanup            # report only
+docker compose exec conan conand storage cleanup --json     # report as JSON
+docker compose exec conan conand storage cleanup --yes      # delete the listed artifacts
+```
+
+## `conand crash-brake status | reset`
+
+The crash brake stops automatic restarts after repeated crashes and is persisted
+in `/conanexiles/.conand/crash-state.json`, so an external auto-healer restart
+cannot reset it by accident.
+
+```bash
+docker compose exec conan conand crash-brake status
+docker compose exec conan conand crash-brake status --json
+docker compose exec conan conand crash-brake reset
+```
+
+When the brake is engaged the container stays up in `degraded` (inspectable, no
+restart loop) and the log and `doctor` both name the reset command. Fix the
+cause first — a broken mod, a bad INI value, a full disk — then reset. The brake
+also expires on its own once every recorded crash is older than the 30-minute
+window. `doctor` reports the persisted crash count without writing anything.
+
+If an auto-healer (Arcane, Portainer, `docker restart`) is configured to restart
+the container, it will keep restarting it into `degraded` until the brake is
+reset. That is deliberate: a crash loop is more expensive than a quiet,
+inspectable container.
+
+## JSON schemas
+
+All machine-readable commands include `"schema": 1` at the top level. New keys
+are additive; existing keys are not renamed within a major version. Record the
+`version` field when you script against them, and treat unknown keys as
+informational.
