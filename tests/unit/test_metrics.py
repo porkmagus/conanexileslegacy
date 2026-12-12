@@ -119,6 +119,36 @@ def test_build_info_is_a_bounded_label(paths):
     assert value == 1.0
 
 
+def test_render_survives_an_active_maintenance_plan():
+    # A scrape must never die while a maintenance plan exists: the whole
+    # endpoint fails otherwise (GaugeMetricFamily value/labels pitfall).
+    snapshot = Snapshot(sampled_at=time.time(), sampled_mono=0.0, state="ready", maintenance_state="scheduled")
+    metrics = parse(render(snapshot).decode())
+    assert metrics["conand_maintenance_active"][0][1] == 1.0
+    for finished in ("done", "skipped", "failed", "cancelled"):
+        ended = Snapshot(
+            sampled_at=time.time(), sampled_mono=0.0, state="ready", maintenance_state=finished
+        )
+        metrics = parse(render(ended).decode())
+        assert metrics["conand_maintenance_active"][0][1] == 0.0
+
+
+def test_collect_reads_the_state_file_once_per_scrape(paths, monkeypatch):
+    state_file(paths, last_backup_at=time.time() - 5, last_backup_ok=True)
+    from cond import metrics as metrics_module
+
+    reads: list[Path] = []
+    real_read = metrics_module._read_json
+
+    def counting_read(path):
+        reads.append(path)
+        return real_read(path)
+
+    monkeypatch.setattr(metrics_module, "_read_json", counting_read)
+    collect(paths)
+    assert reads == [paths.state_file]
+
+
 def test_remote_stats_are_exported(paths):
     state_file(paths)
     snapshot = collect(paths, remote={"depth": 2, "failed": 1, "oldest_pending_age": 42.0, "last_success_at": 100.0})
