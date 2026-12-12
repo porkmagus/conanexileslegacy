@@ -318,3 +318,67 @@ def test_encrypted_backup_without_a_configured_identity_is_refused(tmp_path, sou
     create_install(target, "100")
     with pytest.raises(EncryptionError, match="encrypted"):
         restore(settings, target, log, store, None, info.backup_id, apply=True, skip_mods=True)
+
+# --------------------------------------------------------------------------
+# Agent D: full queue round trip against fake_s3 (create, restore, corrupt)
+# --------------------------------------------------------------------------
+def queue_upload(paths, info, log, cipher=None):
+    from cond.remotequeue import RemoteQueue, RemoteUploader
+
+    client = FakeS3Client()
+    remote = remote_settings()
+    store = S3Store(remote, log, client=client)
+    queue = RemoteQueue(paths.remote_queue, log)
+    uploader = RemoteUploader(remote, paths, log, queue, store, cipher=cipher, poll=0.01)
+    assert uploader.enqueue(info) is not None
+    assert uploader.drain() == 1
+    assert queue.stats()["uploaded"] == 1
+    return store, client
+
+def test_full_queue_round_trip_create_upload_restore_then_corrupt(tmp_path, make_settings, log):
+    source = paths_at(tmp_path, "source")
+    make_world(source, "original")
+    settings = make_settings(backup_enabled=True)
+    info = BackupManager(settings, source, log).create(reason="manual")
+    assert info is not None
+    store, client = queue_upload(source, info, log)
+
+    target = paths_at(tmp_path, "target")
+    create_install(target, "100")
+    make_world(target, "current")
+    result = restore(settings, target, log, store, None, info.backup_id, apply=True, skip_mods=True)
+    assert result["dry_run"] is False
+    assert read_world(target) == ["original"]
+
+    # A corrupted stored object must be refused before any mutation.
+    key = store.key(info.backup_id, info.path.name)
+    client.objects[key]["data"] = client.objects[key]["data"][:-4] + b"xxxx"
+    before = read_world(target)
+    with pytest.raises(RemoteError, match="checksum mismatch"):
+        restore(settings, target, log, store, None, info.backup_id, apply=True, skip_mods=True)
+    assert read_world(target) == before
+
+def test_encrypted_queue_round_trip_fails_closed_on_the_wrong_key(tmp_path, make_settings, log, age_keys):
+    key, other, recipient = age_keys
+    source = paths_at(tmp_path, "source")
+    make_world(source, "original")
+    settings = make_settings(backup_enabled=True)
+    settings.encryption = EncryptionSettings(enabled=True, recipient=recipient, identity_file=str(key))
+    info = BackupManager(settings, source, log).create(reason="manual")
+    assert info is not None
+    cipher = AgeCipher(settings.encryption, log)
+    store, _client = queue_upload(source, info, log, cipher=cipher)
+
+    target = paths_at(tmp_path, "target")
+    create_install(target, "100")
+    make_world(target, "current")
+    wrong = AgeCipher(
+        EncryptionSettings(enabled=True, recipient=recipient, identity_file=str(other)), log
+    )
+    with pytest.raises(EncryptionError):
+        restore(settings, target, log, store, wrong, info.backup_id, apply=True, skip_mods=True)
+    assert read_world(target) == ["current"]
+
+    result = restore(settings, target, log, store, cipher, info.backup_id, apply=True, skip_mods=True)
+    assert read_world(target) == ["original"]
+    assert result["encrypted"] is True

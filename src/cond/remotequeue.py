@@ -75,9 +75,16 @@ class RemoteOp:
     stored_size: int = 0
     encryption: str | None = None
     completed_at: float | None = None
+    # Recorded at enqueue time so the upload can write its manifest without
+    # reopening (and re-inflating) the finished archive. Absent on journals
+    # written by older versions, which fall back to reading the archive.
+    build: str | None = None
+    mod_ids: tuple[int, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data["mod_ids"] = list(self.mod_ids)
+        return data
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> RemoteOp:
@@ -98,6 +105,8 @@ class RemoteOp:
             stored_size=int(payload.get("stored_size") or 0),
             encryption=str(payload["encryption"]) if payload.get("encryption") else None,
             completed_at=float(payload["completed_at"]) if payload.get("completed_at") else None,
+            build=str(payload["build"]) if payload.get("build") else None,
+            mod_ids=tuple(int(item) for item in payload.get("mod_ids") or ()),
         )
 
     @property
@@ -152,19 +161,37 @@ class RemoteQueue:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_name(f".{self.path.name}.{uuid.uuid4().hex}.tmp")
         payload = json.dumps(data, indent=2, sort_keys=True) + "\n"
-        with open(temporary, "w", encoding="utf-8") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, self.path)
+        try:
+            with open(temporary, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(temporary, 0o600)
+            os.replace(temporary, self.path)
+        except BaseException:
+            # An ENOSPC here must not strand a temp file on the data volume.
+            with contextlib.suppress(OSError):
+                temporary.unlink()
+            raise
 
-    def load(self) -> list[RemoteOp]:
-        """Load and, if needed, quarantine a corrupt journal. Never raises."""
+    def load(self, *, quarantine: bool = True) -> list[RemoteOp]:
+        """Load and, if needed, quarantine a corrupt journal. Never raises.
+
+        ``quarantine=False`` keeps the call strictly read-only: the journal is
+        left exactly as it is and the caller sees an empty queue. View methods
+        must use it so a status or list command never writes state.
+        """
         with self._thread_lock:
             try:
                 data = self._read()
             except RemoteError as error:
+                if not quarantine:
+                    self.log.error(
+                        "remote queue journal is unreadable",
+                        reason=error.message,
+                        hint="run `conand backups remote sync` (or restart conand) to quarantine it",
+                    )
+                    return []
                 self.log.error(
                     "remote queue journal is corrupt; starting a new one",
                     reason=error.message,
@@ -225,14 +252,16 @@ class RemoteQueue:
                 size=info.size,
                 created_at=self.clock(),
                 next_attempt_at=self.clock(),
+                build=info.build,
+                mod_ids=tuple(info.mod_ids),
             )
             ops.append(op)
             return op
 
         try:
             op = self._mutate(change)
-        except ConanError as error:
-            self.log.error("cannot queue the remote upload", reason=error.message)
+        except (ConanError, OSError) as error:
+            self.log.error("cannot queue the remote upload", reason=str(error))
             return None
         if op is None:
             self.log.error(
@@ -330,7 +359,7 @@ class RemoteQueue:
     # ---- reporting ------------------------------------------------------
     def stats(self, now: float | None = None) -> dict[str, Any]:
         now = self.clock() if now is None else now
-        ops = self.load()
+        ops = self.load(quarantine=False)
         pending = [op for op in ops if op.state == STATE_PENDING]
         running = [op for op in ops if op.state == STATE_RUNNING]
         failed = [op for op in ops if op.state == STATE_FAILED]
@@ -349,7 +378,7 @@ class RemoteQueue:
         }
 
     def protected_paths(self) -> set[Path]:
-        return {Path(op.archive) for op in self.load() if op.active}
+        return {Path(op.archive) for op in self.load(quarantine=False) if op.active}
 
 
 def retry_delay(attempts: int, *, rng: Callable[[], float] = random.random) -> float:
@@ -464,7 +493,11 @@ class RemoteUploader:
         # `conand backups remote sync` must never race on the same object.
         try:
             with file_lock(self.paths.locks_dir / "remote.lock", timeout=0.5):
-                op.attempts = self.queue.mark_running(op.op_id)
+                try:
+                    op.attempts = self.queue.mark_running(op.op_id)
+                except (ConanError, OSError) as error:
+                    self.log.debug("could not claim the upload", reason=str(error))
+                    return False
                 try:
                     self._upload(op)
                 except EncryptionError as error:
@@ -472,6 +505,10 @@ class RemoteUploader:
                     self._fail(op, error, retry=True)
                 except _PermanentFailure as error:
                     self._fail(op, error, retry=False)
+                except TimeoutError as error:
+                    # A lock or socket timeout is transient: the operation is
+                    # queued again instead of being failed permanently.
+                    self._fail(op, error, retry=True)
                 except RemoteError as error:
                     self._fail(op, error, retry=True)
                 except (OSError, ValueError) as error:
@@ -525,7 +562,12 @@ class RemoteUploader:
                 cipher_info = self.cipher.info()
             key = self.store.key(op.backup_id, upload_path.name)
             self.store.put_file(key, upload_path, sha256=stored_sha, backup_id=op.backup_id)
-            build, mod_ids = _archive_facts(archive)
+            if op.build is not None or op.mod_ids:
+                build, mod_ids = op.build, tuple(op.mod_ids)
+            else:
+                # Journals written before the facts were recorded: read them
+                # from the archive manifest (one decompression pass).
+                build, mod_ids = _archive_facts(archive)
             manifest = RemoteManifest(
                 backup_id=op.backup_id,
                 created_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(op.created_at)),
@@ -578,9 +620,24 @@ class RemoteUploader:
     def _fail(self, op: RemoteOp, error: Exception, *, retry: bool) -> None:
         message = getattr(error, "message", None) or str(error)
         hint = getattr(error, "hint", None) or ""
-        if retry and op.attempts < MAX_ATTEMPTS:
-            delay = retry_delay(op.attempts, rng=self.rng)
-            self.queue.mark_failed(op.op_id, message, retry_in=delay)
+        retrying = bool(retry and op.attempts < MAX_ATTEMPTS)
+        delay = retry_delay(op.attempts, rng=self.rng) if retrying else 0.0
+        try:
+            if retrying:
+                self.queue.mark_failed(op.op_id, message, retry_in=delay)
+            else:
+                self.queue.mark_failed(op.op_id, message)
+        except (ConanError, OSError) as record_error:
+            # Recording the failure must never crash the worker; the startup
+            # reconcile moves the operation out of "running" eventually.
+            self.log.error(
+                "could not record the upload failure in the journal",
+                backup=op.backup_id,
+                reason=str(record_error),
+                hint="the operation is reconciled at the next start",
+            )
+            return
+        if retrying:
             self.log.warn(
                 "remote upload failed; retrying",
                 backup=op.backup_id,
@@ -591,7 +648,6 @@ class RemoteUploader:
             )
             self.on_event("remote", "Offsite upload failed", f"{message} Retrying automatically.")
             return
-        self.queue.mark_failed(op.op_id, message)
         self.log.error(
             "remote upload failed permanently",
             backup=op.backup_id,
