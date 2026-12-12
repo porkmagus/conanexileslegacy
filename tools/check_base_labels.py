@@ -61,6 +61,13 @@ def verify(text: str) -> list[str]:
         problems.append("no org.opencontainers.image.base.digest label found")
     elif label_digest != "${BASE_DIGEST}" and label_digest != digest:
         problems.append(f"base.digest label {label_digest!r} is neither ${{BASE_DIGEST}} nor {digest!r}")
+    # A global ARG is only in scope for FROM until it is redeclared inside the
+    # stage; without the redeclaration the label expands to an empty string.
+    last_from = text.rfind("\nFROM ")
+    if last_from != -1:
+        for key in ("ARG BASE_NAME", "ARG BASE_DIGEST"):
+            if text.rfind(key) < last_from:
+                problems.append(f"{key} must be redeclared inside the final stage or the label will be empty")
     return problems
 
 

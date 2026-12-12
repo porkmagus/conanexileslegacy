@@ -60,9 +60,13 @@ def test_base_label_check_matches_and_detects_drift() -> None:
     check = _load("check_base_labels")
     digest = "sha256:" + "a" * 64
     good = (
+        f"FROM ubuntu:26.04\n"
         f"ARG UBUNTU_IMAGE=ubuntu:26.04@{digest}\n"
         "ARG BASE_NAME=ubuntu:26.04\n"
         f"ARG BASE_DIGEST={digest}\n"
+        "FROM ubuntu:26.04 AS runtime\n"
+        "ARG BASE_NAME\n"
+        "ARG BASE_DIGEST\n"
         'LABEL org.opencontainers.image.base.name="docker.io/library/${BASE_NAME}" \\\n'
         '      org.opencontainers.image.base.digest="${BASE_DIGEST}"\n'
     )

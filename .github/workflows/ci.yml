@@ -210,6 +210,8 @@ jobs:
                     f"os={data['os']}, wine={data['wine']}, python={data['python']}")
           PY
           cat inventory/candidate.md inventory/control.md | tee runtime-inventory.txt
+          docker pull -q ubuntu:26.04 >/dev/null
+          docker pull -q ubuntu:24.04 >/dev/null
           docker image inspect ubuntu:26.04 --format 'base_26_04_size_bytes={{.Size}}' | tee -a runtime-inventory.txt
           docker image inspect ubuntu:24.04 --format 'base_24_04_size_bytes={{.Size}}' | tee -a runtime-inventory.txt
 
@@ -270,7 +272,7 @@ jobs:
           exit-code: "0"
 
       - name: Upload scan results
-        if: always()
+        if: always() && hashFiles('trivy-results.sarif') != ''
         uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-results.sarif

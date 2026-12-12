@@ -7,7 +7,8 @@
 # experimental WINE32=0 build. It is not a substitute for the native game test.
 set -euo pipefail
 
-export WINEPREFIX="${WINEPREFIX:-/tmp/wine-smoke}"
+# The image sets WINEPREFIX=/wine for the real server; never reuse that here.
+export WINEPREFIX="${WINE_SMOKE_PREFIX:-/tmp/wine-smoke}"
 export WINEARCH=win64
 export WINEDEBUG="${WINEDEBUG:--all}"
 rm -rf "$WINEPREFIX"

@@ -59,6 +59,10 @@ FROM ${UBUNTU_IMAGE} AS runtime
 ARG VERSION=1.3.0
 ARG REVISION=unknown
 ARG CREATED=unknown
+# Redeclared here so the values are in scope for LABEL: an ARG declared before
+# the first FROM is only available to FROM lines until it is redeclared.
+ARG BASE_NAME
+ARG BASE_DIGEST
 
 LABEL org.opencontainers.image.title="Conan Exiles Legacy — Dedicated Server for Docker" \
       org.opencontainers.image.description="Legacy (UE4) Conan Exiles dedicated server under Wine: verified Legacy installs, portable server bundles, reproducible mod locks, configuration profiles, player-aware scheduled restarts, WAL-safe local and encrypted offsite backups, read-only metrics and a real A2S health check." \
@@ -112,11 +116,12 @@ RUN set -eux; \
     apt-get update; \
     base="age ca-certificates curl tar gzip locales procps python3 sqlite3 tzdata xauth xvfb lib32gcc-s1 lib32stdc++6"; \
     if [ "$WINE_FLAVOR" = "winehq" ]; then \
-        apt-get install -y --no-install-recommends $base; \
+        apt-get install -y --no-install-recommends $base gnupg; \
         install -d -m 0755 /etc/apt/keyrings; \
         curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
             https://dl.winehq.org/wine-builds/winehq.key \
-            -o /etc/apt/keyrings/winehq-archive.key; \
+            | gpg --dearmor --yes -o /etc/apt/keyrings/winehq-archive.key; \
+        chmod 0644 /etc/apt/keyrings/winehq-archive.key; \
         printf '%s\n' \
             'Types: deb' \
             'URIs: https://dl.winehq.org/wine-builds/ubuntu' \
