@@ -110,36 +110,93 @@ Do not `chmod 777` the volume.
 Some managers act on Docker health: Arcane's edge agent (auto-heal),
 Watchtower-style supervisors, or a Swarm/Kubernetes probe. `conand` reports
 **unhealthy** in `degraded`, which is correct — the server is not serving — but a
-manager that "heals" unhealthy containers will restart it, and that restart
-resets the crash-loop brake.
+manager that "heals" unhealthy containers will keep recreating it.
 
-Observed on the acceptance host:
+The brake is persisted precisely so that behaviour cannot silently defeat it: a
+recreated container reads the same lockout instead of relaunching into the same
+crash. The container now also **stays up** while the brake holds, so the
+supervisor that owns the brake is still reachable for:
 
+```bash
+docker exec -it <container> conand crash-brake reset
 ```
-INF auto-heal restarted unhealthy container container=conan-legacy-conan-1
+
+If you would rather have endless retries than a lockout (for example on a host
+where no human is on call), set `CRASH_BRAKE_ENABLED: "false"`: a persisted lock
+is then ignored, retries continue with a bounded backoff (15 s doubling to
+5 minutes), and crash evidence is still recorded. The brake is not the thing to
+"fix" in the healthcheck: during a backoff the server really is unavailable.
+
+### Container stays in `degraded` with no game process after a crash loop
+
+By design, and it is recoverable without recreating the container. Five crashes
+within 30 minutes engage the brake; the runtime keeps the container up (so
+`conand status`, `doctor`, `diagnostics` and the log still work) and waits for an
+operator. Fix the cause first — a bad mod, a corrupt INI, a full disk — then:
+
+```bash
+docker exec -it <container> conand crash-brake reset
 ```
 
-With the agent paused, five consecutive kills produce the intended result:
-`crash loop detected; automatic restarts stopped`, state `degraded`, container
-alive. With auto-heal enabled, the brake is reset roughly every third crash.
+The command reports what the supervisor actually did: `accepted: the game is
+starting`, `brake cleared; the game was already running and was not restarted`,
+or `not resumed: <reason>`. A plain `docker restart` is *not* a reset: the brake
+is persisted and comes back with the new container.
 
-Choose one deliberately:
+### Startup looks stuck at `downloading mods` with no progress
 
-- exclude this container from auto-heal where the manager allows it, so the
-  brake and its log line survive for you to read; or
-- keep auto-heal and accept that a genuine crash loop becomes an outer restart
-  loop at the manager's cadence — the world is still protected by the scheduled
-  and shutdown backups.
+It may not be stuck. The runtime prints a heartbeat every ~12 seconds while it is
+silent, so the log always tells you whether anything is happening:
 
-Either way the healthcheck is not the thing to "fix": during a backoff the
-server really is unavailable.
+```text
+[STARTUP 3/6] Workshop | 49 requested | 48 with local content | 1 require transfer
+[STEAM] batch running | 49 item(s) requested
+[HEARTBEAT] stage=Workshop | elapsed=04:12 | stage_elapsed=04:10 | items=48/49 | last_activity='steam: downloaded 41.2MiB'
+```
 
-### Container exits instead of restarting after a crash loop
+How to read it:
 
-By design. After five crashes within 30 minutes the runtime stops automatic
-restarts and stays in `degraded`, so you can read the log instead of watching a
-restart loop fill the disk. `docker compose restart conan` clears it — after you
-have found the cause.
+* `items=48/49` with a rising `elapsed` is progress, not a hang: SteamCMD is
+  transferring the one item that needed it.
+* No `[HEARTBEAT]` line for minutes at all means the runtime itself is not
+  scheduling ticks — collect `conand diagnostics export`.
+* `[STEAM] batch running` without item attribution is expected for the first
+  moments of a batch: SteamCMD does not say which item it is working on until
+  that item starts. The runtime says so rather than inventing a name.
+* `conand status` shows the same stage and counters, and stays readable while
+  the container is still installing.
+
+A removed or added mod does **not** restart the other 48 downloads: the local
+Workshop content is reused and only the delta is transferred.
+
+### Repeated `Couldn't find file for package /Game/Mods/...` errors
+
+Those lines are the engine reporting an asset reference it could not resolve.
+They are **warnings**, not crashes, and the runtime now groups them instead of
+letting them scroll past:
+
+```text
+WARN game log: missing asset references (not fatal on their own)
+     events=412 namespaces=1 groups=/Game/Mods/GCam/ x412
+     sample="LogStreaming:Error: Couldn't find file for package /Game/Mods/GCam/Assets/T_metal_bare_01_N …"
+```
+
+What it means: the mod ships a cook that does not match this server build, or
+omits an asset the server tries to load. A `LogStreaming:Error` line is not a
+fatal error; a real fatal event (`Fatal error`, `Assertion failed`,
+`Unhandled Exception`) is reported separately, at error level, with its count.
+
+The log cannot tell you the Workshop id behind a namespace, so the runtime does
+not guess one. `conand status` shows the same summary under `game log`, and each
+crash report embeds it.
+
+To isolate a suspect non-destructively:
+
+1. Back up first (`conand backup create --reason manual`).
+2. Add the suspect id to `MOD_IDS` on a **copy** of the world — never on the
+   live volume — or use `MOD_LOCK_FILE` to pin the set that worked.
+3. Remember that removing a content mod can permanently remove objects players
+   placed from it. There is no automatic mod removal in this runtime, by design.
 
 ### `clean world save could not be confirmed`
 
@@ -258,8 +315,18 @@ log, but your compose file and environment do not.
 `--online`. See [remote-backup.md](remote-backup.md) and
 [operations-cli.md](operations-cli.md).
 
-## Crash loop keeps coming back after a restart (v1.2)
+## Crash loop keeps coming back after a restart
 
 That is the persisted crash brake doing its job. Fix the cause (mod, INI, disk),
-then `conand crash-brake reset`. Auto-healers cannot reset it by restarting the
-container. `conand doctor` prints the current window and the exact command.
+then clear it with one command — no container restart required, and no need to
+delete state files:
+
+```bash
+docker exec -it <container> conand crash-brake reset
+```
+
+The command prints what the supervisor did. Auto-healers cannot reset the brake
+by restarting the container; `conand doctor` and `conand crash-brake status` print
+the current window, the policy and the exact command. To opt out of the lockout
+entirely for an unattended host, set `CRASH_BRAKE_ENABLED: "false"` in the stack:
+retries then continue with a bounded backoff and crash evidence is still kept.

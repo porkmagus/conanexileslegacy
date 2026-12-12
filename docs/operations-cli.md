@@ -130,19 +130,46 @@ cannot reset it by accident.
 ```bash
 docker compose exec conan conand crash-brake status
 docker compose exec conan conand crash-brake status --json
-docker compose exec conan conand crash-brake reset
+docker compose exec conan conand crash-brake reset            # clears it, resumes once
+docker compose exec conan conand crash-brake reset --offline  # only edit the state file
 ```
 
+`status` prints the policy in force (enabled/disabled, threshold, window), the
+crash count inside the window, when it locked, whether a supervisor is currently
+running, and the exact recovery command. All of it is in `--json` too, together
+with the retained crash history.
+
+`reset` is the recovery workflow, not a state-file edit:
+
+1. if a supervisor holds the volume's lifecycle lock, the CLI writes one request
+   (mode `0600`) and waits for the acknowledgment;
+2. the supervisor clears the **in-memory** lockout, clears the persisted one,
+   and launches the verified game exactly once — or explains why it did not
+   (`not resumed: the install is not verified`, …);
+3. the CLI prints the supervisor's outcome and exits non-zero if the request was
+   queued but never acknowledged;
+4. if no supervisor is running, `reset` clears the persisted state for the next
+   start instead. `--offline` always takes that path.
+
+A healthy server is never bounced: if the game is already running, `reset` clears
+the brake and reports `the game was already running and was not restarted`.
+
 When the brake is engaged the container stays up in `degraded` (inspectable, no
-restart loop) and the log and `doctor` both name the reset command. Fix the
-cause first — a broken mod, a bad INI value, a full disk — then reset. The brake
-also expires on its own once every recorded crash is older than the 30-minute
-window. `doctor` reports the persisted crash count without writing anything.
+restart loop) and the log, `status` and `doctor` all name the reset command. Fix
+the cause first — a broken mod, a bad INI value, a full disk — then reset. The
+brake also expires on its own once every recorded crash is older than the
+configured window (30 minutes by default).
+
+Crash evidence is separate from the decision: every crash writes a bounded report
+under `/conanexiles/.conand/crash-reports/` (ten kept), and neither a reset nor
+`CRASH_BRAKE_ENABLED=false` deletes them.
 
 If an auto-healer (Arcane, Portainer, `docker restart`) is configured to restart
-the container, it will keep restarting it into `degraded` until the brake is
-reset. That is deliberate: a crash loop is more expensive than a quiet,
-inspectable container.
+the container, it will keep recreating it in `degraded` until the brake is reset —
+the restart cannot clear it. That is deliberate: a crash loop is more expensive
+than a quiet, inspectable container. For a host with nobody on call, set
+`CRASH_BRAKE_ENABLED=false` instead: retries then continue with a bounded
+backoff (15 s doubling to 5 minutes) and crash evidence is still recorded.
 
 ## v1.3 commands
 

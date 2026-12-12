@@ -7,11 +7,32 @@ The runtime validates the whole environment at startup and refuses to start on a
 bad value, listing every problem at once. It never guesses, and it never writes a
 value you did not ask for.
 
+## Where the settings go
+
+The repository ships one canonical file, [`docker-compose.yml`](../docker-compose.yml),
+that lists **every** supported setting and needs **no `.env`**: paste it into
+Portainer's stack editor or run `docker compose up -d` next to it. Required
+password aside, it boots with its defaults.
+
+Three ways to set a value, in increasing precedence:
+
+1. an `.env` file next to the Compose file (still supported, nothing breaks);
+2. a shell/Portainer variable of the same name;
+3. the value written directly in `docker-compose.yml`.
+
+`${NAME:-default}` is used for settings where "unset" and "empty" mean the same
+thing. Settings where they do **not** mean the same thing — `MOD_IDS`,
+`MOD_COLLECTION_ID`, `MOD_LOCK_FILE`, the gameplay overrides, the `_FILE`
+secret alternatives, RCON, metrics — are written as **commented** lines on
+purpose. Uncommenting one opts in; leaving it commented leaves your volume
+alone. `tools/check_compose_settings.py` fails CI if that ever drifts.
+
 ## Two rules that explain the rest
 
-1. **Presence matters.** A variable that is *absent* (commented out in `.env`)
-   means "leave the existing setting alone". A variable that is *present and
-   empty* means "set it to empty". The difference matters most for `MOD_IDS`.
+1. **Presence matters.** A variable that is *absent* (commented out in `.env` or
+   in the Compose file) means "leave the existing setting alone". A variable
+   that is *present and empty* means "set it to empty". The difference matters
+   most for `MOD_IDS`.
 2. **The INI files belong to the operator.** Only the specific key a variable
    maps to is rewritten. Comments, ordering, unknown sections and keys this project
    knows nothing about survive byte for byte.
@@ -86,6 +107,9 @@ else's gameplay values.
 | `XVFB_ENABLED` | `true` | boolean | Keep the headless X server (needed by Wine) |
 | `CONANEXILES_INSTANCENAME` | *(unset)* | `[A-Za-z0-9._-]{1,64}` | Legacy `-userdir` mode; advanced, see [migration](migration.md) |
 | `SKIP_OWNERSHIP_FIX` | `false` | boolean | Do not change volume ownership (for externally managed network volumes) |
+| `CRASH_BRAKE_ENABLED` | `true` | boolean | Stop automatic relaunches after a crash burst; see [Crash recovery](#crash-recovery) |
+| `CRASH_BRAKE_MAX_CRASHES` | `5` | 1–1000 | Crashes inside the window that engage the brake |
+| `CRASH_BRAKE_WINDOW_SECONDS` | `1800` | 60–604800 | Length of the crash-counting window |
 
 Booleans accept `true/false`, `1/0`, `yes/no`, `on/off` in any case. Anything
 else is a configuration error.
@@ -153,6 +177,76 @@ port. Publish the ports you actually use.
 
 The server reserves `GAME_PORT + 1` (UDP) for the server-list pinger and this
 cannot be changed by configuration; publish it too.
+
+## Crash recovery
+
+The runtime relaunches a crashed game process with a capped exponential backoff
+(15 s doubling to 5 minutes). A burst of crashes trips a **brake** that stops the
+relaunches, which is what keeps a broken mod or a bad build from melting the box
+at 2 a.m.
+
+| Variable | Default | Accepted | Effect |
+| --- | --- | --- | --- |
+| `CRASH_BRAKE_ENABLED` | `true` | boolean | `false` clears any persisted lockout at boot and keeps retrying with bounded backoff |
+| `CRASH_BRAKE_MAX_CRASHES` | `5` | 1–1000 | Crashes inside the window that engage the brake |
+| `CRASH_BRAKE_WINDOW_SECONDS` | `1800` | 60–604800 | The counting window |
+
+The brake decision is persisted (`/conanexiles/.conand/crash-state.json`) so an
+external auto-healer restarting the container does not silently reset it. While
+it is engaged the container **stays up** with no game process: `conand status`,
+`doctor`, `diagnostics` and the container log all keep working, and the
+supervisor keeps listening for the one recovery command.
+
+```bash
+docker exec -it <container> conand crash-brake reset
+```
+
+That single command:
+
+* queues one authenticated-by-file-permissions request in the volume
+  (`/conanexiles/.conand/maintenance-request.json`, mode `0600`);
+* the live supervisor acknowledges it, clears the **in-memory** lockout, clears
+  the persisted one and launches the verified game **once**;
+* the command prints the supervisor's own outcome — `accepted: the game is
+  starting`, `brake cleared; the game was already running and was not
+  restarted`, or `not resumed: …` with the reason — and exits non-zero if the
+  request was queued but never acknowledged.
+
+Variants, all documented in `conand crash-brake reset --help`:
+
+| Command | Use |
+| --- | --- |
+| `conand crash-brake reset` | The normal path. Live supervisor when there is one, persisted reset when there is not. |
+| `conand crash-brake reset --resume` | The same thing, said out loud; useful in scripts that want the intent recorded. |
+| `conand crash-brake reset --offline` | Never send a request. Use when the container is stopped, or when you want the next start to read a cleared state. |
+| `conand crash-brake reset --timeout 30` | Wait longer for the acknowledgment on a slow host. |
+
+`conand crash-brake status` reports the policy in force, the crash count, the
+lock time, whether a supervisor is running, and the exact recovery command.
+
+Notes that matter:
+
+* **Resetting does not repair anything.** It clears the lockout and the backoff;
+  it never touches the world, the active mod generation, the install or the
+  backups. If the crash was a bad mod or a bad build, fix that first.
+* **Turning the brake off is a policy, not a bypass.** With
+  `CRASH_BRAKE_ENABLED=false` a previously persisted lockout is ignored, crash
+  evidence is still recorded, and retries continue with the same bounded
+  backoff. A configuration, branch, integrity or permission failure still stops
+  the runtime — the brake never authorised an unsafe launch, and disabling it
+  does not either.
+* **A healthy server is never bounced.** `reset` on a running server clears the
+  (already clear) brake and leaves the process alone.
+* **Crash evidence is kept.** Each crash writes a bounded report under
+  `/conanexiles/.conand/crash-reports/` (exit code and signal, startup phase,
+  uptime, build, mod generation, A2S freshness, cgroup memory counters when
+  readable, the last 40 game-log lines). Ten reports are retained; neither a
+  reset nor disabling the brake deletes them.
+* **Docker restart still works** as a fallback after a reset, for example when
+  you changed environment variables that only a new container picks up. It is a
+  fallback, not the recovery workflow.
+* Deleting `/conanexiles/.conand/crash-state.json` is never the recommended
+  path: it also throws away the record of what happened.
 
 ## INI mapping
 

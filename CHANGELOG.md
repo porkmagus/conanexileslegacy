@@ -5,6 +5,78 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## Unreleased
 
+### Startup progress, one-command crash recovery, one-file deployment
+
+A follow-up pass on top of the speed/stability work above: live startup
+progress, a crash brake that is configuration and recoverable with one command,
+and a deployment file that is the whole contract. The evidence record, gate
+statuses (`U1`–`U16`) and what could not be run on the dev host are in
+[docs/development/startup-hardening-evidence.md](docs/development/startup-hardening-evidence.md);
+the observable behaviour changes are listed in
+[docs/compatibility.md](docs/compatibility.md).
+
+**Added**
+
+- **Live steam/log progress.** `[STARTUP 1/6] … [6/6] Ready`, per-item
+  `[WORKSHOP 12/49]`, `[STEAM]` transfer counters and a `[HEARTBEAT]` every ~12 s
+  of silence. SteamCMD output is streamed instead of captured at exit; byte
+  counts and percentages appear only when SteamCMD printed the counters behind
+  them, and `batch running` is reported when the transfer cannot be attributed.
+- **`CRASH_BRAKE_ENABLED` / `CRASH_BRAKE_MAX_CRASHES` / `CRASH_BRAKE_WINDOW_SECONDS`**
+  in the canonical Compose file and the configuration reference. Defaults
+  reproduce the previous 5-crashes/30-minutes policy exactly.
+- **`conand crash-brake reset` now recovers a live supervisor.** One request
+  through the existing `0600` request file; the supervisor acknowledges it,
+  clears the in-memory *and* persisted lock and resumes the verified game once.
+  `--offline` keeps the old file-only behaviour; `--timeout` bounds the wait.
+  The command reports the supervisor's outcome and exits non-zero when the
+  request was only queued — it never claims a restart it did not cause.
+- **Bounded crash reports** under `/conanexiles/.conand/crash-reports/` (exit
+  code and signal, startup phase, uptime, build, generation, A2S freshness,
+  cgroup memory counters when readable, last 40 game-log lines). Ten kept;
+  preserved across resets and across disabling the brake.
+- **A bounded game-log classifier** that groups `Couldn't find file for package`
+  events per `/Game/Mods/<name>/` namespace with counts and small samples, and
+  reports real fatal markers separately. The originals are still printed.
+- **One canonical `docker-compose.yml`** listing every supported setting,
+  requiring no `.env`, with a required `ADMIN_PASSWORD` interpolation. New
+  `tools/check_compose_settings.py` (run in CI and from `check_compose.sh`) fails
+  the build if a setting disappears, a presence-sensitive setting becomes
+  active, the password stops being required, or a private port gets published.
+- Additive status fields: `startup`, `brake`, `game_log`, `last_game_pid`,
+  `last_exit_code`, `last_exit_signal`, `last_exit_at`.
+
+**Fixed**
+
+- **A braked runtime exited instead of waiting.** The container died, an
+  auto-healer restarted it, and the new process read the same persisted lock and
+  died again — with no supervisor left to answer a reset. It now stays up in
+  `degraded` with no game process.
+- **`conand crash-brake reset` could not reach a running supervisor.** It only
+  rewrote the state file, so the in-memory lockout survived until the container
+  was recreated. It now delivers a request and waits for the acknowledgment.
+- **A dead game process looked live.** `game_pid` was never cleared, so a crashed
+  server still reported a PID (the incident showed `game_pid 2266` with no child).
+  The live field is now cleared on exit and the identity moves to `last_game_pid`.
+- **A stop request during a first install waited for SteamCMD to finish.**
+  `SteamCMD` runs now poll a stop callback, SIGTERM the process group and
+  escalate, so a `docker stop` is honoured during a 40-minute download instead of
+  after it. The interruption is reported as a clean stop, not a crash.
+- **Long SteamCMD output could be truncated silently.** Capture is bounded and
+  truncation is explicit; `app_info` now fails closed on a truncated reply
+  instead of parsing partial metadata as "no build id".
+
+**Changed**
+
+- Crash-brake policy is read from `Settings` and shared by the daemon and the
+  CLI; the daemon no longer owns a second copy of the constants.
+- Crash-state file schema 1 → 2 (additive: `history`, `resets`,
+  `last_reset_at`, policy echo). Schema 1 files load unchanged.
+- Every recovery message, error hint and doc now points at
+  `conand crash-brake reset` instead of deleting `crash-state.json`.
+- CI lints `tools/` as well as `src/` and `tests/`, and runs the Compose settings
+  contract check.
+
 The speed/stability/efficiency pass: five workstreams integrated on
 `feat/speed-stability-pass` — supervisor/worker robustness, workshop integrity
 and startup efficiency, backup/remote/retention integrity, observability, and a

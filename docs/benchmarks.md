@@ -89,6 +89,34 @@ overall verdict is the worst decided series. The margins are deliberately
 conservative, so a real 3–4% regression may verdict `same` on shared hardware
 — read the per-series `relative_delta` when you need a finer answer.
 
+## Startup and recovery scenarios
+
+The synthetic harness measures archive and mod-lock work. Startup behaviour is
+measured differently, because the interesting numbers are *phase boundaries*, and
+those come from the runtime's own log lines (one per stage, with the previous
+stage's duration) rather than from a timer wrapped around a synthetic call.
+
+The scenario matrix a native run should cover, with what each one proves:
+
+| Scenario | Fixture | What it proves | Status |
+| --- | --- | --- | --- |
+| Cold 49-item pack | empty volumes, 49 ids | every stage line appears; per-item lines count to 49; `[WORKSHOP] 49/49 resolved` matches | native — **not run** here |
+| Warm, unchanged 49-item pack | same volumes, restart | no transfer for the 48 that are local; `n already local (no transfer)` in the summary | native — **not run** here |
+| 49 → 48 (one removed) | same volumes, 48 ids | the 48 keep their bytes; no re-download storm | native — **not run** here |
+| 48 → 49 (one added) | same volumes, 49 ids | only the new id transfers | native — **not run** here |
+| Reorder only | same ids, new order | identical bytes, correct `modlist.txt` order, no transfer | native — **not run** here |
+| One changed pak | tampered fixture | exactly one item re-fetched and re-hashed | native — **not run** here |
+| Steam outage | blocked egress | warm start still verifies locally; a cold start fails with the marker line, not a hang | native — **not run** here |
+| Interrupted download | SIGTERM mid-transfer | stop honoured in seconds, staging discarded, resume on next start | synthetic **PASS** (`tests/unit/test_streaming.py`) |
+| Output flood | 20 000 lines | capture bounded, log rate-limited, no unbounded growth | synthetic **PASS** (`test_capture_is_bounded_even_under_a_flood`) |
+| Multi-line GCam errors | recorded fixture lines | grouped by namespace, still printed, not called fatal | synthetic **PASS** (`tests/unit/test_logscan.py`) |
+| Ready despite warnings | GCam lines + A2S answer | `Ready` is reported with the warning summary, no false crash | synthetic **PASS** (`test_crash_recovery.py::test_startup_progress_is_published_while_running` + classifier tests) |
+| Crash loop → reset | 5 crashes, one reset request | brake engages, container stays up, one launch after the reset, none after a replay | synthetic **PASS** (`test_crash_recovery.py`) |
+
+Record for each native run: stage start/end timestamps from the log, bytes
+reported by SteamCMD, items resolved/cached/failed from the `[WORKSHOP]` summary,
+A2S latency, and shutdown duration. Quote the log lines, not a re-derivation.
+
 ## Methodology rules
 
 1. **Same host only.** Compare runs from one machine, kernel and filesystem.

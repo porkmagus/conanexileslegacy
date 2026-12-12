@@ -62,9 +62,10 @@ balancer or an operator actually has: **did the query port answer recently?**
 - `degraded` is not healthy, but the process keeps running so you can inspect it.
   A manager which auto-heals unhealthy containers (Arcane, Watchtower, a Swarm
   probe) can restart the container during a crash backoff, but the crash-loop
-  brake is persisted, so the restart does not reset it. The next start refuses
-  to launch until an operator runs `conand crash-brake reset`; see
-  `docs/operations-cli.md`.
+  brake is persisted, so the restart does not reset it. The supervisor stays up
+  with no game process and keeps listening for the one recovery command,
+  `conand crash-brake reset`, which clears the in-memory *and* persisted lock and
+  resumes the verified install once; see `docs/operations-cli.md`.
 
 ## Failure design
 
