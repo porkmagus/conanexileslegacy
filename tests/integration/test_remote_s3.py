@@ -29,6 +29,12 @@ from cond.retention import list_manifests, prune
 
 pytestmark = pytest.mark.s3
 
+# The mock accepts any signature; the ambient chain is what S3Store uses, so
+# give it dummy credentials exactly like a real deployment would.
+os.environ.setdefault("AWS_ACCESS_KEY_ID", "test-access-key")
+os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "test-secret-key")
+os.environ.setdefault("AWS_DEFAULT_REGION", os.environ.get("CONAND_TEST_S3_REGION", "us-east-1"))
+
 ENDPOINT = os.environ.get("CONAND_TEST_S3_ENDPOINT", "")
 BUCKET = os.environ.get("CONAND_TEST_S3_BUCKET", "conan-backup-test")
 REGION = os.environ.get("CONAND_TEST_S3_REGION", "us-east-1")
