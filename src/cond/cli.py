@@ -284,6 +284,22 @@ def build_parser() -> argparse.ArgumentParser:
     brake_status.add_argument("--json", action="store_true")
     brake_reset = brake_sub.add_parser("reset", help="clear the brake after fixing the cause")
     brake_reset.add_argument("--json", action="store_true")
+    brake_reset.add_argument(
+        "--resume",
+        action="store_true",
+        help="explicitly ask a running supervisor to clear the brake and resume (the default)",
+    )
+    brake_reset.add_argument(
+        "--offline",
+        action="store_true",
+        help="only clear the persisted state; send no request to a running supervisor",
+    )
+    brake_reset.add_argument(
+        "--timeout",
+        type=float,
+        default=15.0,
+        help="seconds to wait for the supervisor to acknowledge (default 15)",
+    )
 
     status = sub.add_parser("status", help="show the runtime state")
     status.add_argument("--json", action="store_true")
@@ -1782,37 +1798,161 @@ def cmd_storage(args: argparse.Namespace) -> int:
     raise ConanError(f"unknown storage command {args.storage_command!r}")  # pragma: no cover
 
 
-def cmd_crash_brake(args: argparse.Namespace) -> int:
-    from . import daemon as daemon_module
-
-    _settings, paths, log = _settings_and_paths(args)
-    brake = CrashBrake(
+def _brake_from_settings(settings: Settings, paths: Paths, log: Logger) -> CrashBrake:
+    """One place builds the brake, so the CLI and the daemon cannot disagree."""
+    return CrashBrake(
         paths.crash_state,
         log,
-        window=daemon_module.CRASH_WINDOW,
-        max_crashes=daemon_module.MAX_CRASHES,
+        window=float(settings.crash_brake_window_seconds),
+        max_crashes=int(settings.crash_brake_max_crashes),
+        enabled=bool(settings.crash_brake_enabled),
     )
+
+
+def _supervisor_running(paths: Paths) -> bool:
+    """True when a live ``conand serve`` owns this volume.
+
+    The lifecycle lock is held for the whole life of the supervising process and
+    the kernel drops it when that process dies, so this is an accurate,
+    side-effect-free probe — no PID guesswork, no state-file age heuristic.
+    """
+    return lock_is_held(paths.locks_dir / "lifecycle.lock")
+
+
+def _await_reset_ack(paths: Paths, request_id: str, timeout: float) -> tuple[bool, str | None]:
+    """Poll the state file until the supervisor records this request.
+
+    Returns ``(acknowledged, outcome)``. The state file is the acknowledgment
+    channel because the supervisor already publishes to it under its own lock;
+    the CLI never writes runtime state.
+    """
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        state = read_state(paths)
+        brake = (state.brake if state is not None else None) or {}
+        if brake.get("last_reset_request") == request_id:
+            return True, str(brake.get("reset_outcome") or "")
+        if time.monotonic() >= deadline:
+            return False, None
+        time.sleep(0.25)
+
+
+def cmd_crash_brake(args: argparse.Namespace) -> int:
+    settings, paths, log = _settings_and_paths(args)
+    brake = _brake_from_settings(settings, paths, log)
     if args.brake_command == "reset":
-        brake.reset("operator reset")
-        print(json.dumps({"reset": True}))
-        return 0
+        return _crash_brake_reset(args, paths, brake)
     state = brake.status()
     payload = {
         "locked": state.locked,
+        "enabled": brake.enabled,
         "crashes": len(state.crashes),
-        "window_seconds": daemon_module.CRASH_WINDOW,
+        "max_crashes": brake.max_crashes,
+        "window_seconds": int(brake.window),
         "reason": state.reason,
         "locked_at": state.locked_at,
+        "last_reset_at": state.last_reset_at,
+        "last_reset_request": state.last_reset_request,
+        "resets": state.resets,
+        "history": state.history,
+        "supervisor_running": _supervisor_running(paths),
+        "recovery_command": "conand crash-brake reset",
     }
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
-        print(f"locked    {payload['locked']}")
-        print(f"crashes   {payload['crashes']} in the last {int(payload['window_seconds'] / 60)} minutes")
+        mode = "disabled" if not brake.enabled else ("LOCKED" if state.locked else "armed")
+        print(f"policy    {mode}  {brake.max_crashes} crashes / {int(brake.window / 60)} min")
+        print(f"crashes   {payload['crashes']} in the last {int(brake.window / 60)} minutes")
         if payload["reason"]:
             print(f"reason    {payload['reason']}")
+        if payload["locked_at"]:
+            print(f"locked    {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(payload['locked_at']))}")
+        print(f"resets    {payload['resets']}")
+        if payload["last_reset_request"]:
+            print(f"last      request={payload['last_reset_request']} outcome={payload['reason']!r}")
+        print(f"daemon    {'running' if payload['supervisor_running'] else 'not running'}")
         if payload["locked"]:
-            print("hint      run `conand crash-brake reset` after fixing the cause")
+            print("hint      run `conand crash-brake reset` (one command; no container restart needed)")
+        elif not brake.enabled:
+            print("hint      the brake is disabled by CRASH_BRAKE_ENABLED=false; crashes are still recorded")
+    return 0
+
+
+def _crash_brake_reset(args: argparse.Namespace, paths: Paths, brake: CrashBrake) -> int:
+    """Clear the brake, resuming a live braked supervisor when there is one.
+
+    Three paths, all honest about what happened:
+
+    1. a supervisor is running -> queue one request, wait for its acknowledgment
+       and report the supervisor's own outcome (it may have resumed, or refused
+       because the install is unverified);
+    2. no supervisor -> reset the persisted state directly, which is what the
+       next start reads;
+    3. ``--offline`` -> always the persisted reset, never a request.
+    """
+    request_id = uuid.uuid4().hex
+    live = _supervisor_running(paths) and not args.offline
+    if args.offline:
+        state = brake.reset("operator reset (offline)")
+        print(
+            json.dumps(
+                {
+                    "reset": True,
+                    "delivered": False,
+                    "acknowledged": False,
+                    "mode": "offline",
+                    "request_id": request_id,
+                    "resets": state.resets,
+                    "note": "no request was sent; the next start reads the cleared state",
+                },
+                indent=2,
+            )
+        )
+        return 0
+    if not live:
+        state = brake.reset("operator reset (no running supervisor)")
+        payload = {
+            "reset": True,
+            "delivered": False,
+            "acknowledged": False,
+            "mode": "offline-no-supervisor",
+            "request_id": request_id,
+            "resets": state.resets,
+            "note": "no supervisor is running; the persisted brake is cleared for the next start",
+        }
+        print(json.dumps(payload, indent=2))
+        return 0
+    request = {
+        "schema": 1,
+        "action": "crash-brake-reset",
+        "request_id": request_id,
+        "reason": "operator reset",
+        "created_at": time.time(),
+    }
+    paths.ensure()
+    write_text_atomic(
+        paths.maintenance_request,
+        json.dumps(request, indent=2, sort_keys=True) + "\n",
+        mode=0o600,
+    )
+    acknowledged, outcome = _await_reset_ack(paths, request_id, float(args.timeout))
+    payload = {
+        "reset": True,
+        "delivered": True,
+        "acknowledged": acknowledged,
+        "mode": "live",
+        "request_id": request_id,
+        "outcome": outcome,
+    }
+    if not acknowledged:
+        payload["note"] = (
+            "the request was queued but the supervisor did not acknowledge it in time; "
+            "check `conand status` and the container log before retrying"
+        )
+        print(json.dumps(payload, indent=2))
+        return 1
+    print(json.dumps(payload, indent=2))
     return 0
 
 
@@ -1965,6 +2105,51 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"players    {payload.get('players')} / {payload.get('max_players')}")
     print(f"health     {'ok' if payload.get('health_ok') else 'not ok'}  {payload.get('health_error') or ''}".rstrip())
     print(f"mods       {payload.get('generation') or 'manual'}")
+    startup = payload.get("startup")
+    if startup and startup.get("stage"):
+        elapsed = startup.get("elapsed")
+        detail = f"stage {startup.get('stage')}"
+        if startup.get("stage_index") and startup.get("stage_total"):
+            detail += f" ({startup['stage_index']}/{startup['stage_total']})"
+        if startup.get("items_total"):
+            detail += f"  items {startup.get('items_done') or 0}/{startup['items_total']}"
+        if startup.get("bytes_total") and startup.get("bytes_done") is not None:
+            detail += f"  {startup['bytes_done']}/{startup['bytes_total']} bytes"
+        if elapsed is not None:
+            detail += f"  elapsed {int(elapsed)}s"
+        if startup.get("last_activity"):
+            detail += f"  last={startup['last_activity']!r}"
+        if startup.get("error"):
+            detail += f"  error={startup['error']!r}"
+        print(f"startup    {detail}")
+    brake = payload.get("brake")
+    if brake:
+        state_text = (
+            "disabled"
+            if not brake.get("enabled")
+            else ("paused" if brake.get("locked") else "armed")
+        )
+        line = (
+            f"{state_text}  {brake.get('crashes', 0)}/{brake.get('max_crashes')} crashes "
+            f"in {int((brake.get('window_seconds') or 0) / 60)} min"
+        )
+        if brake.get("locked") and brake.get("locked_at"):
+            line += f"  locked_at={int(brake['locked_at'])}"
+        if brake.get("reset_outcome"):
+            line += f"  last_reset={brake['reset_outcome']!r}"
+        print(f"brake      {line}")
+        if brake.get("locked"):
+            print("recover    conand crash-brake reset   (one command, no container restart)")
+    game_log = payload.get("game_log")
+    if game_log and game_log.get("missing_package_events"):
+        detail = f"{game_log['missing_package_events']} missing-package event(s)"
+        if game_log.get("namespaces"):
+            detail += " in " + ", ".join(
+                f"/Game/Mods/{item['namespace']}/" for item in game_log["namespaces"][:4]
+            )
+        if game_log.get("fatal_events"):
+            detail += f"  fatal={game_log['fatal_events']}"
+        print(f"game log   {detail}")
     plan = payload.get("maintenance")
     if plan:
         print(f"pending    {plan.get('state')} {plan.get('reason_text')} due={plan.get('due_at')}")

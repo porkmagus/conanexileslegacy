@@ -317,3 +317,52 @@ def test_existing_deployments_get_no_new_warnings():
     assert settings.warnings == ()
     assert settings.maintenance_player_policy == "immediate"
     assert settings.discord_webhook_url == ""
+
+
+# --------------------------------------------------------------------------
+# crash-recovery policy
+# --------------------------------------------------------------------------
+def test_crash_brake_defaults_preserve_the_documented_policy():
+    settings = load_settings(env())
+    assert settings.crash_brake_enabled is True
+    assert settings.crash_brake_max_crashes == 5
+    assert settings.crash_brake_window_seconds == 1800
+
+
+def test_crash_brake_policy_is_configurable():
+    settings = load_settings(
+        env(
+            CRASH_BRAKE_ENABLED="false",
+            CRASH_BRAKE_MAX_CRASHES="3",
+            CRASH_BRAKE_WINDOW_SECONDS="900",
+        )
+    )
+    assert settings.crash_brake_enabled is False
+    assert settings.crash_brake_max_crashes == 3
+    assert settings.crash_brake_window_seconds == 900
+
+
+def test_disabling_the_brake_is_reported_as_a_warning():
+    settings = load_settings(env(CRASH_BRAKE_ENABLED="no"))
+    assert settings.crash_brake_enabled is False
+    assert any("CRASH_BRAKE_ENABLED is false" in warning for warning in settings.warnings)
+
+
+def test_a_degenerate_brake_window_warns_without_failing():
+    settings = load_settings(env(CRASH_BRAKE_WINDOW_SECONDS="120"))
+    assert settings.crash_brake_window_seconds == 120
+    assert any("shorter than" in warning for warning in settings.warnings)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("CRASH_BRAKE_ENABLED", "maybe"),
+        ("CRASH_BRAKE_MAX_CRASHES", "0"),
+        ("CRASH_BRAKE_MAX_CRASHES", "many"),
+        ("CRASH_BRAKE_WINDOW_SECONDS", "10"),
+    ],
+)
+def test_invalid_crash_brake_values_are_configuration_errors(name, value):
+    with pytest.raises(ConfigError):
+        load_settings(env(**{name: value}))

@@ -209,6 +209,10 @@ class Settings:
     steam_timeout: int = 180
     steam_retries: int = 2
     disk_min_free_gb: float = 10.0
+    # crash recovery: one authoritative policy, read by the daemon and the CLI
+    crash_brake_enabled: bool = True
+    crash_brake_max_crashes: int = 5
+    crash_brake_window_seconds: int = 1800
     # runtime
     log_level: str = "info"
     log_file: str = ""
@@ -826,6 +830,23 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     settings.steam_timeout = reader.integer("STEAM_TIMEOUT", 180, 30, 1800)
     settings.steam_retries = reader.integer("STEAM_RETRIES", 2, 0, 5)
     settings.disk_min_free_gb = reader.number("DISK_MIN_FREE_GB", 1.0, 1000.0) or 10.0
+
+    settings.crash_brake_enabled = reader.flag("CRASH_BRAKE_ENABLED", True)
+    settings.crash_brake_max_crashes = reader.integer("CRASH_BRAKE_MAX_CRASHES", 5, 1, 1000)
+    settings.crash_brake_window_seconds = reader.integer("CRASH_BRAKE_WINDOW_SECONDS", 1800, 60, 604800)
+    if not settings.crash_brake_enabled:
+        reader.warnings.append(
+            "CRASH_BRAKE_ENABLED is false: automatic restarts continue with bounded backoff "
+            "and a persisted crash lockout is ignored; crash evidence is still recorded"
+        )
+    if (
+        settings.crash_brake_enabled
+        and settings.crash_brake_window_seconds < settings.crash_brake_max_crashes * 60
+    ):
+        reader.warnings.append(
+            "CRASH_BRAKE_WINDOW_SECONDS is shorter than CRASH_BRAKE_MAX_CRASHES minutes; "
+            "the brake will rarely engage"
+        )
 
     settings.log_level = reader.text("LOG_LEVEL", "info").lower()
     if settings.log_level not in {"debug", "info", "warn", "warning", "error"}:
