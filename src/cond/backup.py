@@ -127,12 +127,18 @@ class BackupManager:
         try:
             entries = self._stage_payload(payload)
             stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-            # The identity is derived from the payload entries (path+hash+size),
-            # which are known before the archive is written. Identical content
-            # in the same second therefore yields the same id - a retry is
-            # idempotent without ever reading the finished archive twice.
+            final = self.paths.backups / f"conanexiles-{stamp}-{reason}.tar.gz"
+            counter = 1
+            while final.exists():
+                final = self.paths.backups / f"conanexiles-{stamp}-{reason}-{counter}.tar.gz"
+                counter += 1
+            # The identity is derived from the payload entries and the chosen
+            # file name, both known before the archive is written. Identical
+            # content in the same second normally yields the same id, but a
+            # second backup of that second gets a distinct name and therefore a
+            # distinct id - two real backups can never share a remote prefix.
             identity = hashlib.sha256(
-                json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                (json.dumps(entries, sort_keys=True, separators=(",", ":")) + final.name).encode("utf-8")
             ).hexdigest()
             backup_id = backup_id_for(stamp, identity)
             manifest = {
@@ -146,11 +152,6 @@ class BackupManager:
             }
             manifest_path = payload / MANIFEST_NAME
             manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-            final = self.paths.backups / f"conanexiles-{stamp}-{reason}.tar.gz"
-            counter = 1
-            while final.exists():
-                final = self.paths.backups / f"conanexiles-{stamp}-{reason}-{counter}.tar.gz"
-                counter += 1
             temporary = self.paths.backups / f".tmp-{uuid.uuid4().hex}.tar.gz"
             self._write_archive(payload, temporary)
             os.replace(temporary, final)
