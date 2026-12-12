@@ -459,7 +459,8 @@ def _backup_summary(paths: Paths) -> dict[str, Any]:
     state = _read_json(paths.state_file) or {}
     if isinstance(state.get("last_backup_at"), (int, float)):
         summary["last_at"] = float(state["last_backup_at"])
-        summary["last_ok"] = bool(state.get("last_backup_ok"))
+        if state.get("last_backup_ok") is not None:
+            summary["last_ok"] = bool(state["last_backup_ok"])
         summary["last_bytes"] = state.get("last_backup_bytes")
         duration = state.get("last_backup_duration")
         summary["last_duration"] = float(duration) if isinstance(duration, (int, float)) else None

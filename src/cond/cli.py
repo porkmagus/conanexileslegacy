@@ -739,10 +739,8 @@ def cmd_backups(args: argparse.Namespace) -> int:
         return 0
     if command == "verify":
         info = manager.verify(args.archive.expanduser().resolve())
-        if args.json:
-            print(json.dumps(info.as_dict(), indent=2))
-        else:
-            print(f"{info.path.name}: ok  {info.files} files  sha256={info.sha256}")
+        # v1.1 printed the JSON document unconditionally; keep that contract.
+        print(json.dumps(info.as_dict(), indent=2))
         return 0
     raise ConanError(f"unknown backups command {command!r}")  # pragma: no cover - argparse guards
 
