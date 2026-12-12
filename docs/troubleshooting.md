@@ -240,3 +240,26 @@ Include: `conand status --json`, the last 200 log lines, `docker compose ps`,
 host CPU/RAM/disk, and whether the install/update/mod steps succeeded. Do not
 paste your `.env` — it contains passwords. The runtime redacts secrets in its own
 log, but your compose file and environment do not.
+
+## Offsite backups (v1.2)
+
+| Symptom | First thing to check |
+| --- | --- |
+| `remote storage denied access` | The bucket policy and which credential source is in use. The runtime prints the denied key, never the credential. |
+| `redirected the request to another region` | `BACKUP_REMOTE_REGION` must match the bucket, and the endpoint must be that provider's origin. |
+| `already exists with different content` | A different object owns the same backup key. Nothing was overwritten; verify which backup is correct. |
+| Backlog does not drain | `conand backups remote status` shows depth and the last error; then `conand backups remote sync`. |
+| `age binary is not available` | Encryption is enabled but `age` is missing. No plaintext fallback exists; fix the tool or disable encryption. |
+| `IDENTITY_FILE is not set` | An encrypted backup can only be restored with the identity that matches its recipient. |
+| `checksum mismatch` during restore | The object is corrupt or was replaced. Try another backup; do not bypass the check. |
+| `remote uploads paused` | `/backups` is below `BACKUP_REMOTE_MIN_FREE_GB`. Pending archives are kept; free space and retry. |
+
+`conand doctor` covers all of these without touching the network unless you pass
+`--online`. See [remote-backup.md](remote-backup.md) and
+[operations-cli.md](operations-cli.md).
+
+## Crash loop keeps coming back after a restart (v1.2)
+
+That is the persisted crash brake doing its job. Fix the cause (mod, INI, disk),
+then `conand crash-brake reset`. Auto-healers cannot reset it by restarting the
+container. `conand doctor` prints the current window and the exact command.

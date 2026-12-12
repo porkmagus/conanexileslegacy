@@ -26,6 +26,8 @@
   <a href="#mods">Mods</a> ·
   <a href="#automation">Automation</a> ·
   <a href="#backups">Backups</a> ·
+  <a href="#offsite-backups">Offsite</a> ·
+  <a href="#monitoring-and-operations">Monitoring</a> ·
   <a href="#help">Help</a>
 </p>
 
@@ -38,8 +40,12 @@
 > [!NOTE]
 > **Release status.** `ghcr.io/porkmagus/conanexileslegacy:latest` and `:1.1.0`
 > point at the same tested digest (`1.1.0-rc.1` was promoted byte-for-byte). The
-> v1.1 runtime is live. There is no GitHub Release or git tag yet — the registry is
-> the source of truth. Details: [release checklist](docs/release-checklist.md).
+> v1.1 runtime is live. **v1.2 is in development on
+> `feat/v1.2-infrastructure`** and is not published: nothing in this README
+> claims v1.2 is released, and the candidate/native gates are listed in the
+> [release handoff](docs/development/v1.2-release-handoff.md). There is no GitHub
+> Release or git tag yet — the registry is the source of truth. Details:
+> [release checklist](docs/release-checklist.md).
 
 ## Start here
 
@@ -164,6 +170,7 @@ players). Mods raise RAM and disk; back up before adding a large stack. The
 | <img src="assets/icon-legacy.svg" width="38" alt="Legacy icon"> **Verified Legacy installs**<br>Build id, Steam manifest, beta branch and shipping executable must all agree before launch. No silent Enhanced fallback. | <img src="assets/icon-workshop.svg" width="38" alt="Workshop icon"> **Workshop collections + atomic mods**<br>Resolve a public collection in author order, hash every pak, stage a new generation, swap `modlist.txt` in one rename. A failed download keeps the old set. |
 | <img src="assets/icon-backup.svg" width="38" alt="Backup icon"> **Backups that are consistent**<br>SQLite's backup API, per-file checksums, a manifest, retention, and an offline restore that writes a safety archive first. | <img src="assets/icon-automation.svg" width="38" alt="Automation icon"> **Player-aware maintenance**<br>Scheduled restarts that wait for an empty server, countdown announcements over RCON, deferral deadlines, and one coalesced plan per stop. |
 | <img src="assets/icon-health.svg" width="38" alt="Health icon"> **A health check that means something**<br>`healthy` requires the query port to answer. `docker stop` saves the world and tells you whether it could confirm the save. | <img src="assets/icon-security.svg" width="38" alt="Security icon"> **Non-root, secret-aware, boring logs**<br>The game runs as `PUID:PGID`, capabilities are dropped, secrets are redacted, and every line is timestamped. |
+| <img src="assets/icon-offsite.svg" width="38" alt="Offsite backup icon"> **Optional encrypted offsite copies**<br>The same verified archive to any S3-compatible bucket, with a completion manifest last, an idempotent retry, a durable queue and `age` encryption that fails closed. | <img src="assets/icon-metrics.svg" width="38" alt="Metrics icon"> **Read-only observability**<br>An optional loopback Prometheus endpoint, `conand doctor`, a redacted diagnostics export and advisory disk/memory/throttling warnings. Off by default. |
 
 Also included: optional Discord webhook events, crash backoff
 with a hard brake, an update journal that refuses to launch a half-written
@@ -332,6 +339,70 @@ docker compose up -d
 Full procedure: [docs/backups-and-restore.md](docs/backups-and-restore.md).
 Moving from the upstream image or from v1.0: [docs/migration.md](docs/migration.md).
 
+## Offsite backups
+
+Optional, off by default, and an extension of the same verified archive — not a
+second backup system. Point it at any S3-compatible bucket and, if you want,
+encrypt the copy with `age` before it leaves the host:
+
+```dotenv
+BACKUP_REMOTE_ENABLED=true
+BACKUP_REMOTE_ENDPOINT=https://s3.us-east-1.amazonaws.com
+BACKUP_REMOTE_BUCKET=my-conan-backups
+BACKUP_REMOTE_PREFIX=conan-legacy/prod
+# optional
+BACKUP_ENCRYPTION_ENABLED=true
+BACKUP_ENCRYPTION_RECIPIENT_FILE=/run/secrets/age_recipient
+BACKUP_ENCRYPTION_IDENTITY_FILE=/run/secrets/age_identity
+```
+
+The completion manifest is written last, a retry of the same bytes is
+idempotent, a different object under the same key is refused, and the local
+queue survives restarts. Remote retention is a separate, opt-in, dry-run-first
+operation.
+
+```bash
+docker compose exec conan conand backups remote status
+docker compose exec conan conand backups remote list
+docker compose exec conan conand recovery plan <backup-id>
+docker compose stop
+docker compose run --rm conan backups remote restore <backup-id> --yes
+docker compose start
+```
+
+On a brand-new, empty volume, add `--install` and start the container only after
+the restore. What comes back from the archive and what is re-downloaded from
+Steam is spelled out in
+[docs/remote-backup.md](docs/remote-backup.md#restore).
+
+## Monitoring and operations
+
+Read-only metrics, resource warnings and the operator commands are all optional
+and add no published port:
+
+```dotenv
+METRICS_ENABLED=true
+METRICS_BIND=127.0.0.1
+RESOURCE_DISK_WARN_PERCENT=15
+```
+
+```bash
+docker compose exec conan conand metrics
+docker compose exec conan conand doctor --json
+docker compose exec conan conand diagnostics export --output /backups/diag.tar.gz
+docker compose exec conan conand storage status
+docker compose exec conan conand crash-brake status
+```
+
+Metric names, semantics and a working Prometheus scrape/alert example:
+[docs/monitoring.md](docs/monitoring.md). Command contracts, JSON schemas and
+exit codes: [docs/operations-cli.md](docs/operations-cli.md).
+
+An optional [`examples/metrics/`](examples/metrics/) stack scrapes over a
+dedicated Docker network; [`examples/s3-offsite/`](examples/s3-offsite/) is a
+complete encrypted-offsite deployment; [`examples/resource-limits/`](examples/resource-limits/)
+shows CPU, memory and file-descriptor caps.
+
 ## Help
 
 | Symptom | First thing to check |
@@ -360,20 +431,25 @@ your edge.** This project cannot create those and does not promise them.
 | --- | --- | --- | --- |
 | [Documentation map](docs/index.md) | [Configuration reference](docs/configuration.md) | [Mods and collections](docs/mods.md) | [Backups and restore](docs/backups-and-restore.md) |
 | [Architecture](docs/architecture.md) | [Security and secrets](docs/security.md) | [Automation and schedules](docs/automation.md) | [Troubleshooting](docs/troubleshooting.md) |
-| [Release checklist](docs/release-checklist.md) | [Migration](docs/migration.md) | [Notifications](docs/notifications.md) | [Release runbook](docs/release-runbook.md) |
+| [Offsite backups](docs/remote-backup.md) | [Monitoring](docs/monitoring.md) | [Operator CLI](docs/operations-cli.md) | [Notifications](docs/notifications.md) |
+| [Release checklist](docs/release-checklist.md) | [Migration](docs/migration.md) | [Release runbook](docs/release-runbook.md) | [v1.2 handoff](docs/development/v1.2-release-handoff.md) |
 
 Development evidence and the v1.1 design contract live under
 [docs/development/](docs/development/).
 
 ## Project
 
-**Status: v1.1 released.** `1.1.0` (promoted byte-for-byte from `1.1.0-rc.1`) is
-the current image and `latest` points at it. It was exercised against the real
-Legacy depot on a native AMD64 host for install, configuration, Workshop,
-restart, crash recovery, save-on-stop and backup/restore. Open acceptance items
-are not code claims: a collection-backed live server joined by a modded Legacy
-client (V2), a real Discord delivery (V5), and a public server-browser listing.
-The v1.0 runtime remains published as `1.0.0`. Gates:
+**Status: v1.1 released, v1.2 in development.** `1.1.0` (promoted
+byte-for-byte from `1.1.0-rc.1`) is the current image and `latest` points at it.
+It was exercised against the real Legacy depot on a native AMD64 host for
+install, configuration, Workshop, restart, crash recovery, save-on-stop and
+backup/restore. The v1.2 branch adds encrypted offsite backups, remote restore,
+metrics, doctor/diagnostics and storage management; it is **not published** and
+its native AMD64, provider and CI gates are listed in the
+[v1.2 handoff](docs/development/v1.2-release-handoff.md). Open v1.1 acceptance
+items are not code claims: a collection-backed live server joined by a modded
+Legacy client (V2), a real Discord delivery (V5), and a public server-browser
+listing. The v1.0 runtime remains published as `1.0.0`. Gates:
 [release checklist](docs/release-checklist.md#v11-gates). No gate is silently
 promoted to passed.
 

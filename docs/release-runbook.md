@@ -152,3 +152,19 @@ Use [release-notes-template.md](release-notes-template.md). Include:
   promote it, and state clearly in the release notes that the previous tag is
   withdrawn. Deleting a published version is possible in the package settings and
   is the nuclear option.
+
+## v1.2 specifics
+
+1. The candidate is `1.2.0-rc.1`; the runtime reports `1.2.0` and the README
+   still says v1.1 is published. Promote only after the v1.2 gates in the
+   [release checklist](release-checklist.md#v120-gates) and
+   [handoff](development/v1.2-release-handoff.md) are recorded.
+2. The image now installs `age` and hash-locked Python dependencies. The image
+   job asserts both before any acceptance run.
+3. Run the offsite drill twice: once against the local pinned service (CI) and
+   once against the owner's real bucket/prefix. The first proves the code path;
+   the second proves the provider.
+4. Encrypted backups are only restorable with the matching `age` identity. Keep
+   a v1.2 image and the identity for as long as those backups matter.
+5. Rollback to v1.1 is safe for the world and the local archives, but v1.1
+   cannot read encrypted remote backups.

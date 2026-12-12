@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "conanexileslegacy-runtime"
-version = "1.1.0"
+version = "1.2.0"
 description = "Lifecycle runtime for the Conan Exiles Legacy dedicated server container"
 requires-python = ">=3.12"
 license = { text = "MIT" }
@@ -18,6 +18,9 @@ testpaths = ["tests/unit"]
 pythonpath = ["src"]
 addopts = "-q --strict-markers"
 filterwarnings = ["error::DeprecationWarning"]
+markers = [
+    "s3: requires CONAND_TEST_S3_ENDPOINT (a real S3-compatible service)",
+]
 
 [tool.ruff]
 line-length = 120

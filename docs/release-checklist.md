@@ -115,3 +115,30 @@ version:
 - Workflow-enforced tag immutability is not registry-enforced immutability: a
   human with package write access can still overwrite a tag. Treat the workflow
   as the rule, and the package audit log as the proof.
+
+## v1.2.0 gates
+
+The release adds optional remote backup, encryption, restore, metrics and
+operator commands. These gates are in addition to the v1.1 list; none is
+silently promoted.
+
+| # | Gate | Evidence |
+| --- | --- | --- |
+| V12-1 | Unit suite, ruff, compileall on the candidate commit | CI unit job + local log |
+| V12-2 | Real local S3-compatible drill (upload, deep verify, idempotent retry, collision, prune, clean-volume refusal) | CI `remote-s3` job |
+| V12-3 | Image builds on linux/amd64, `age` and the pinned Python deps are importable | CI image job |
+| V12-4 | Default stack starts with only `ADMIN_PASSWORD`; no new port or service | compose smoke job |
+| V12-5 | Fresh install + join on a native AMD64 host | owner transcript |
+| V12-6 | Existing v1.1 world migrated in place | owner transcript |
+| V12-7 | Modded join after migration | owner transcript |
+| V12-8 | Remote backup uploaded, listed and deeply verified against the owner's bucket | owner transcript (provider named) |
+| V12-9 | Restore into a disposable volume, client connects, world is correct | owner transcript |
+| V12-10 | Encrypted upload + restore; wrong identity refused | owner transcript |
+| V12-11 | Metrics scrape answers; `doctor --online` passes | owner transcript |
+| V12-12 | Diagnostics export contains no sentinel secret | owner transcript |
+| V12-13 | Shutdown within `stop_grace_period` with the uploader draining | log timestamps |
+| V12-14 | Anonymous pull of the candidate digest | command output |
+
+Record pass/partial/not run with the reason. A provider that was not actually
+tested must be named as "not tested" in the notes; the code supports the S3 API,
+not every provider's quirks.

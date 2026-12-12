@@ -236,6 +236,16 @@ def known_variables() -> set[str]:
         "CONAND_REVISION",
         "CONAND_CREATED",
         "PINGER_PORT",
+        # Read through a raw membership check or the AWS provider chain.
+        "BACKUP_REMOTE_QUEUE_REASONS",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_PROFILE",
+        "AWS_SHARED_CREDENTIALS_FILE",
+        "AWS_WEB_IDENTITY_TOKEN_FILE",
+        "AWS_ROLE_ARN",
+        "CONAND_AGE_BIN",
     }
     return known
 
