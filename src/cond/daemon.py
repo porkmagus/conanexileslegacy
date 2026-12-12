@@ -324,10 +324,15 @@ class Daemon:
         self._state_lock = threading.RLock()
         # One background job at a time, for work that must not block health,
         # crash handling or shutdown. Lifecycle changes stay on this thread.
-        self.worker = BackgroundWorker(log)
+        self.worker = BackgroundWorker(log, on_drop=self._release_job_result)
         self.prepared_mods: PreparedMods | None = None
         self._last_loop_mono = 0.0
         self._backup_deferred_since: float | None = None
+        # Restart-guard accounting: an exit caused by our own stop request is
+        # planned and must never count as a crash, and a stop whose world save
+        # could not be confirmed must carry that doubt into the final report.
+        self._planned_exit = False
+        self._save_confirmed: bool | None = None
         self.brake = CrashBrake(
             paths.crash_state,
             log,
@@ -1155,7 +1160,11 @@ class Daemon:
                 dedupe_key=f"failed:{plan.plan_id}",
             )
             self._enter(State.DEGRADED, f"maintenance failed: {error.message}")
-            if not self.stop_requested and self.child is None and self._can_launch_existing():
+            if (
+                not self.stop_requested
+                and (self.child is None or not self.child.alive())
+                and self._can_launch_existing()
+            ):
                 try:
                     self._launch()
                 except ProcessError as launch_error:
@@ -1744,6 +1753,9 @@ class Daemon:
         self._publish(game_pid=self.child.pid())
         self.next_health = 0.0
         self.started_at = self.timing.now_delay()
+        # A fresh process starts fresh exit and save accounting.
+        self._planned_exit = False
+        self._save_confirmed = None
         self.log.info("game process started", pid=self.child.pid())
 
     def _world_signature(self) -> tuple[tuple[str, int, int], ...]:
@@ -1764,7 +1776,11 @@ class Daemon:
         """Stop the game with a bounded signal escalation. Returns clean-save status."""
         child = self.child
         if child is None or not child.alive():
-            return True
+            # Nothing to stop. Report the save state of the last real stop in
+            # this run instead of claiming a confirmation that never happened.
+            return self._save_confirmed is not False
+        # From here the exit is ours: it must never count as a crash.
+        self._planned_exit = True
         before = self._world_signature()
         marker_before = child.marker_seen
         self._enter(State.STOPPING, reason)
@@ -1795,11 +1811,19 @@ class Daemon:
         child.signal_group(signal.SIGKILL)
         self._wait_for_exit(10.0)
         self._publish(health_ok=False, health_error="killed after shutdown timeout")
+        self._save_confirmed = False
         self.log.error(
             "world save could not be confirmed: the server was killed",
             hint="restore the newest backup if the world state is wrong",
         )
         return False
+
+    def _consume_planned_exit(self) -> bool:
+        """One-shot: True when the last exit was requested by this runtime."""
+        if not self._planned_exit:
+            return False
+        self._planned_exit = False
+        return True
 
     def _wait_for_exit(self, timeout: float) -> bool:
         deadline = self.timing.now_delay() + timeout
@@ -1815,12 +1839,14 @@ class Daemon:
         changed = after != before
         marker = bool(child and child.marker_seen and not marker_before)
         if changed or marker:
+            self._save_confirmed = True
             self.log.info(
                 "world saved on shutdown",
                 evidence="database write" if changed else "log marker",
                 exit_code=child.poll() if child else None,
             )
             return True
+        self._save_confirmed = False
         self.log.warn(
             "clean world save could not be confirmed",
             hint="the server exited before writing the database; the newest scheduled backup is the safe fallback",
@@ -1856,6 +1882,13 @@ class Daemon:
             if exited is not None:
                 if self.stop_requested:
                     break
+                if self._consume_planned_exit():
+                    # An exit caused by a stop we requested ourselves is not a
+                    # crash and must not count against the restart guard.
+                    self.log.info("game process exited as planned", code=exited)
+                    self.child = None
+                    self._record_loop_lag(loop_started)
+                    continue
                 if not self._handle_crash(exited):
                     self.child = None
                 self._record_loop_lag(loop_started)
@@ -1931,6 +1964,16 @@ class Daemon:
         while self.timing.now_delay() < deadline and not self.stop_requested:
             self.timing.sleep(1.0)
         if self.stop_requested:
+            return False
+        if not self._can_launch_existing():
+            # The journal says files were being written: running the install now
+            # could execute a half-updated depot. Refuse loudly and wait for an
+            # operator, exactly like the startup path does.
+            self.log.error(
+                "refusing to relaunch after the crash: the install is not verified",
+                hint="check the update journal; run `conand update --force` or restore a backup",
+            )
+            self._enter(State.DEGRADED, "install is not verified; not restarting")
             return False
         try:
             self._launch()
@@ -2239,6 +2282,18 @@ class Daemon:
         if prepared is not None:
             shutil.rmtree(prepared.staging, ignore_errors=True)
 
+    def _release_job_result(self, result: JobResult) -> None:
+        """Release resources a finished-but-unconsumed job result still holds.
+
+        A mod check that prepared a candidate leaves a staging copy behind. If
+        the result is evicted from the worker channel, or nobody applies it
+        before shutdown, the copy must still be removed: rejected results never
+        leak staging resources.
+        """
+        prepared = getattr(result.value, "prepared", None)
+        if prepared is not None:
+            shutil.rmtree(prepared.staging, ignore_errors=True)
+
     def _record_loop_lag(self, started_mono: float) -> None:
         """Publish how long one supervision iteration took, excluding sleep."""
         self._publish(loop_lag=round(time.monotonic() - started_mono, 3))
@@ -2289,6 +2344,10 @@ class Daemon:
         # Stop accepting background work first; a running job is bounded by its
         # own timeout (SteamCMD, backup) and is never killed from here.
         self.worker.stop(timeout=1.0)
+        # Whatever finished but was never applied is drained here so no result
+        # can keep staging resources alive after shutdown.
+        for result in self.worker.poll():
+            self._release_job_result(result)
         self._discard_prepared()
         if self.child is not None and self.child.alive():
             self.child.signal_group(signal.SIGKILL)
