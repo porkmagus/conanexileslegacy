@@ -27,7 +27,8 @@ Start from the question you have, not from the file tree.
 | Harden a public deployment | [security.md](security.md) |
 | Understand how the container works | [architecture.md](architecture.md) |
 | Cut a release | [release-runbook.md](release-runbook.md) · [release-checklist.md](release-checklist.md) |
-| See what was tested and what was not | [development/acceptance-server3.md](development/acceptance-server3.md) |
+| See what was tested and what was not | [development/acceptance-server3.md](development/acceptance-server3.md) · [development/v1.3-hardening.md](development/v1.3-hardening.md) |
+| Run the native acceptance stack | [development/acceptance/README.md](development/acceptance/README.md) |
 | Contribute | [../CONTRIBUTING.md](../CONTRIBUTING.md) |
 
 ## The four things worth knowing before anything else
@@ -63,3 +64,5 @@ Start from the question you have, not from the file tree.
 | [development/progress.md](development/progress.md) | Build history and decisions |
 | [development/launch-readiness.md](development/launch-readiness.md) | Independent-launch audit: changes, gap analysis, evidence |
 | [development/acceptance-server3.md](development/acceptance-server3.md) | Native acceptance transcript (historical) |
+| [development/v1.3-hardening.md](development/v1.3-hardening.md) | Image attribution, Wine variants, scans and the H gates |
+| [development/acceptance/](development/acceptance/README.md) | Disposable acceptance stack for the native gates |

@@ -60,6 +60,10 @@ expect_ok "deploy/portainer/stack.build.yml (with password)" \
     env ADMIN_PASSWORD=compose-check-password docker compose -f deploy/portainer/stack.build.yml config --quiet
 
 # ---- advanced examples ----------------------------------------------------
+expect_ok "docs/development/acceptance/compose.yml" \
+    env ADMIN_PASSWORD=compose-check-password docker compose -f docs/development/acceptance/compose.yml config --quiet
+expect_fail "acceptance compose refuses to render without a password" \
+    env -u ADMIN_PASSWORD docker compose -f docs/development/acceptance/compose.yml config --quiet
 for dir in examples/bind-mount examples/modded examples/multi-instance \
     examples/s3-offsite examples/metrics; do
     # Deterministic env: base defaults, then the example's own values, then a

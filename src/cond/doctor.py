@@ -104,6 +104,7 @@ def run(
 
     report = Report(generated_at=time.time() if now is None else now)
     _check_architecture(report)
+    _check_image(report)
     _check_identity(report, settings)
     _check_paths(report, paths)
     _check_disk(report, settings, paths)
@@ -139,6 +140,40 @@ def _check_architecture(report: Report) -> None:
                 "the Legacy server runs under Wine on linux/amd64 only",
             )
         )
+
+
+def _check_image(report: Report, path: Path | None = None) -> None:
+    """Report the base reference the image was built from.
+
+    The Dockerfile writes the values it was built with to
+    ``/etc/conand-image.json``; a source checkout has no such file, which is
+    reported as ``n/a`` rather than guessed at.
+    """
+    info = Path("/etc/conand-image.json") if path is None else path
+    if not info.is_file():
+        report.add(
+            Check(
+                "image",
+                "Image provenance",
+                NA,
+                "no /etc/conand-image.json (running from a source checkout)",
+            )
+        )
+        return
+    try:
+        data = json.loads(info.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        report.add(Check("image", "Image provenance", UNKNOWN, f"unreadable: {error}"))
+        return
+    base = str(data.get("base_name") or "unknown")
+    digest = str(data.get("base_digest") or "")
+    version = str(data.get("version") or "unknown")
+    revision = str(data.get("revision") or "")
+    short = f"{digest[7:19]}…" if digest.startswith("sha256:") else digest
+    detail = f"base {base}" + (f" @ {short}" if short else "") + f"; conand {version}"
+    if revision and revision not in {"unknown", "local"}:
+        detail += f"; revision {revision[:12]}"
+    report.add(Check("image", "Image provenance", PASS, detail))
 
 
 def _check_identity(report: Report, settings: Settings) -> None:
