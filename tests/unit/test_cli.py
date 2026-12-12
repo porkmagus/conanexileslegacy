@@ -227,3 +227,75 @@ def test_notify_test_is_a_dry_run_by_default(env_paths, monkeypatch, capsys):
     assert cli.main(["notify", "test"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["would_send"] is True
+
+
+# --------------------------------------------------------------------------
+# v1.2 operator commands
+# --------------------------------------------------------------------------
+@pytest.fixture
+def ops_env(env_paths, monkeypatch):
+    monkeypatch.setenv("ADMIN_PASSWORD", "admin-secret-1")
+    for name in (
+        "BACKUP_REMOTE_ENABLED",
+        "BACKUP_ENCRYPTION_ENABLED",
+        "METRICS_ENABLED",
+        "RESOURCE_DISK_WARN_PERCENT",
+        "RESOURCE_MEMORY_WARN_PERCENT",
+        "RESOURCE_THROTTLE_WARN_PERCENT",
+        "LOG_FILE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    return env_paths
+
+
+def test_doctor_emits_only_json(ops_env, capsys):
+    code = cli.main(["doctor", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["schema"] == 1
+    assert code in (0, 1)
+    ids = {check["id"] for check in payload["checks"]}
+    assert {"architecture", "paths", "install", "backups", "crash-brake"}.issubset(ids)
+
+
+def test_metrics_prints_a_parseable_snapshot(ops_env, capsys):
+    assert cli.main(["metrics", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["schema"] == 1
+    assert "sampled_at" in payload
+    assert payload["state"] is None
+
+
+def test_storage_status_is_json(ops_env, capsys):
+    assert cli.main(["storage", "status", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["backups"]["archives"] == 0
+    assert set(payload["volumes"]) == {"data", "wine", "backups"}
+
+
+def test_crash_brake_status_and_reset(ops_env, capsys):
+    assert cli.main(["crash-brake", "status", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["locked"] is False
+    assert cli.main(["crash-brake", "reset"]) == 0
+    assert json.loads(capsys.readouterr().out)["reset"] is True
+
+
+def test_diagnostics_export_refuses_to_overwrite(ops_env, tmp_path, capsys):
+    output = tmp_path / "diag.tar.gz"
+    assert cli.main(["diagnostics", "export", "--output", str(output)]) == 0
+    assert output.is_file()
+    capsys.readouterr()
+    assert cli.main(["diagnostics", "export", "--output", str(output)]) == 1
+    assert "already exists" in capsys.readouterr().err
+
+
+def test_remote_status_works_without_the_feature(ops_env, capsys):
+    assert cli.main(["backups", "remote", "status", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["enabled"] is False
+    assert payload["queue"]["depth"] == 0
+
+
+def test_recovery_plan_requires_configuration(ops_env, capsys):
+    assert cli.main(["recovery", "plan", "20260101T120000Z-0123abcd"]) == 1
+    assert "not configured" in capsys.readouterr().err

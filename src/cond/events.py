@@ -47,10 +47,10 @@ CATEGORIES = (
     "restore",
     "crash",
     "stopped",
+    "remote",
+    "resource",
 )
-DEFAULT_CATEGORIES = frozenset(
-    {"ready", "maintenance", "countdown", "update", "mods", "backup", "restore", "crash", "stopped"}
-)
+DEFAULT_CATEGORIES = frozenset(CATEGORIES)
 
 ALLOWED_HOSTS = frozenset({"discord.com", "discordapp.com", "canary.discord.com", "ptb.discord.com"})
 _WEBHOOK_PATH = re.compile(r"^/api(?:/v\d+)?/webhooks/(?P<id>\d{5,25})/(?P<token>[A-Za-z0-9._-]{20,})$")

@@ -18,21 +18,34 @@ from pathlib import Path
 from . import __version__
 from .a2s import query as a2s_query
 from .backup import BackupManager
+from .crashbrake import CrashBrake
 from .daemon import Daemon, State, read_state
+from .diagnostics import export as export_diagnostics
+from .doctor import run as run_doctor
+from .encryption import AgeCipher
 from .envcfg import Settings, apply_timezone, load_settings
 from .errors import ConanError, ConfigError
 from .events import Event, NotificationService, NotifyConfig
 from .ini import write_text_atomic
 from .log import Logger
+from .metrics import collect, render
 from .paths import Paths
 from .rcon import RconClient
+from .recovery import plan as recovery_plan
+from .recovery import restore as recovery_restore
+from .remote import S3Store
+from .remotequeue import RemoteQueue, RemoteUploader
+from .retention import list_manifests
+from .retention import prune as prune_remote
+from .storage import cleanup as storage_cleanup
+from .storage import status as storage_status
 from .workshop import CollectionCache, WorkshopClient
 
 PLANNED_MAINTENANCE = {State.UPDATING.value, State.STOPPING.value}
 
 
-def _log(settings_level: str = "info") -> Logger:
-    return Logger(settings_level)
+def _log(settings_level: str = "info", file_path: str | None = None) -> Logger:
+    return Logger(settings_level, file_path=file_path or None)
 
 
 def _drop_privileges(settings: Settings) -> None:
@@ -61,7 +74,9 @@ def _drop_privileges(settings: Settings) -> None:
     print(f"conand: running as uid {target} (dropped from root)", file=sys.stderr)
 
 
-def _settings_and_paths(args: argparse.Namespace) -> tuple[Settings, Paths, Logger]:
+def _settings_and_paths(
+    args: argparse.Namespace, *, with_log_file: bool = False
+) -> tuple[Settings, Paths, Logger]:
     import os
 
     settings = load_settings()
@@ -74,7 +89,8 @@ def _settings_and_paths(args: argparse.Namespace) -> tuple[Settings, Paths, Logg
             hint="the volume must be owned by PUID/PGID; the container entrypoint does this, "
             "or run with --user root for a read-only diagnosis",
         )
-    log = _log(getattr(args, "log_level", None) or settings.log_level)
+    level = getattr(args, "log_level", None) or settings.log_level
+    log = _log(level, settings.log_file if with_log_file else None)
     return settings, paths, log
 
 
@@ -139,10 +155,73 @@ def build_parser() -> argparse.ArgumentParser:
     restore.add_argument("--yes", action="store_true", help="actually modify the volumes")
     restore.add_argument("--allow-unverified", action="store_true", help="accept an archive without a valid checksum")
 
-    backups = sub.add_parser("backups", help="list or verify archives")
-    backups.add_argument("action", choices=("list", "verify"))
-    backups.add_argument("archive", nargs="?", type=Path)
-    backups.add_argument("--json", action="store_true")
+    backups = sub.add_parser("backups", help="list, verify and manage archives")
+    backups_sub = backups.add_subparsers(dest="backups_command", required=True)
+    backups_list = backups_sub.add_parser("list", help="list local archives")
+    backups_list.add_argument("--json", action="store_true")
+    backups_verify = backups_sub.add_parser("verify", help="verify one local archive")
+    backups_verify.add_argument("archive", type=Path)
+    backups_verify.add_argument("--json", action="store_true")
+
+    remote = backups_sub.add_parser("remote", help="offsite backups on S3-compatible storage")
+    remote_sub = remote.add_subparsers(dest="remote_command", required=True)
+    remote_status = remote_sub.add_parser("status", help="queue state and configuration summary")
+    remote_status.add_argument("--json", action="store_true")
+    remote_list = remote_sub.add_parser("list", help="list completed remote backups")
+    remote_list.add_argument("--json", action="store_true")
+    remote_verify = remote_sub.add_parser("verify", help="verify one remote backup")
+    remote_verify.add_argument("backup_id")
+    remote_verify.add_argument("--deep", action="store_true", help="download and hash the archive")
+    remote_verify.add_argument("--json", action="store_true")
+    remote_sync = remote_sub.add_parser("sync", help="retry failed uploads and drain the queue now")
+    remote_sync.add_argument("--json", action="store_true")
+    remote_prune = remote_sub.add_parser("prune", help="delete old remote backups (dry run by default)")
+    remote_prune.add_argument("--dry-run", action="store_true", help="report only (default)")
+    remote_prune.add_argument("--yes", action="store_true", help="actually delete")
+    remote_prune.add_argument("--json", action="store_true")
+    remote_restore = remote_sub.add_parser("restore", help="restore a remote backup (server must be stopped)")
+    remote_restore.add_argument("backup_id")
+    remote_restore.add_argument("--dry-run", action="store_true", help="report only (default)")
+    remote_restore.add_argument("--yes", action="store_true", help="actually restore")
+    remote_restore.add_argument("--install", action="store_true", help="install the Legacy depot if it is missing")
+    remote_restore.add_argument("--skip-mods", action="store_true", help="do not rehydrate Workshop mods")
+    remote_restore.add_argument("--json", action="store_true")
+
+    doctor = sub.add_parser("doctor", help="read-only health checks")
+    doctor.add_argument("--json", action="store_true")
+    doctor.add_argument("--online", action="store_true", help="allow bounded network probes (A2S, metrics)")
+
+    diagnostics = sub.add_parser("diagnostics", help="export a redacted support bundle")
+    diagnostics_sub = diagnostics.add_subparsers(dest="diagnostics_command", required=True)
+    diagnostics_export = diagnostics_sub.add_parser("export", help="write a tar.gz bundle")
+    diagnostics_export.add_argument("--output", required=True, type=Path)
+    diagnostics_export.add_argument("--include-logs", action="store_true", help="include the redacted runtime log")
+    diagnostics_export.add_argument("--json", action="store_true")
+
+    metrics = sub.add_parser("metrics", help="print the current metrics snapshot")
+    metrics.add_argument("--json", action="store_true")
+
+    recovery = sub.add_parser("recovery", help="plan a disaster recovery")
+    recovery_sub = recovery.add_subparsers(dest="recovery_command", required=True)
+    recovery_plan_cmd = recovery_sub.add_parser("plan", help="describe what a remote restore would do")
+    recovery_plan_cmd.add_argument("backup_id")
+    recovery_plan_cmd.add_argument("--json", action="store_true")
+
+    storage = sub.add_parser("storage", help="report or clean managed storage")
+    storage_sub = storage.add_subparsers(dest="storage_command", required=True)
+    storage_status_cmd = storage_sub.add_parser("status", help="measure volumes, archives, staging and generations")
+    storage_status_cmd.add_argument("--json", action="store_true")
+    storage_cleanup_cmd = storage_sub.add_parser("cleanup", help="remove only inactive managed artifacts")
+    storage_cleanup_cmd.add_argument("--dry-run", action="store_true", help="report only (default)")
+    storage_cleanup_cmd.add_argument("--yes", action="store_true", help="actually delete")
+    storage_cleanup_cmd.add_argument("--json", action="store_true")
+
+    brake = sub.add_parser("crash-brake", help="inspect or reset the persisted crash-loop brake")
+    brake_sub = brake.add_subparsers(dest="brake_command", required=True)
+    brake_status = brake_sub.add_parser("status", help="show the persisted crash window")
+    brake_status.add_argument("--json", action="store_true")
+    brake_reset = brake_sub.add_parser("reset", help="clear the brake after fixing the cause")
+    brake_reset.add_argument("--json", action="store_true")
 
     status = sub.add_parser("status", help="show the runtime state")
     status.add_argument("--json", action="store_true")
@@ -169,6 +248,12 @@ def main(argv: list[str] | None = None) -> int:
         "backup": cmd_backup,
         "restore": cmd_restore,
         "backups": cmd_backups,
+        "doctor": cmd_doctor,
+        "diagnostics": cmd_diagnostics,
+        "metrics": cmd_metrics,
+        "recovery": cmd_recovery,
+        "storage": cmd_storage,
+        "crash-brake": cmd_crash_brake,
         "status": cmd_status,
         "healthcheck": cmd_healthcheck,
         "rcon": cmd_rcon,
@@ -193,7 +278,7 @@ def main(argv: list[str] | None = None) -> int:
 # commands
 # --------------------------------------------------------------------------
 def cmd_serve(args: argparse.Namespace) -> int:
-    settings, paths, log = _settings_and_paths(args)
+    settings, paths, log = _settings_and_paths(args, with_log_file=True)
     for warning in settings.warnings:
         log.warn(warning)
     daemon = Daemon(settings, paths, log)
@@ -580,6 +665,10 @@ def cmd_backup(args: argparse.Namespace) -> int:
     settings, paths, log = _settings_and_paths(args)
     paths.ensure()
     manager = BackupManager(settings, paths, log)
+    queue = None
+    if settings.remote.enabled:
+        queue = RemoteQueue(paths.remote_queue, log, max_backlog=settings.remote.max_backlog)
+        manager.protect_provider = queue.protected_paths
     try:
         info = manager.create(reason=args.reason)
     except ConanError as error:
@@ -587,8 +676,14 @@ def cmd_backup(args: argparse.Namespace) -> int:
         return error.exit_code
     if info is None:
         print(json.dumps({"state": "skipped", "reason": "no world database"}))
-    else:
-        print(json.dumps(info.as_dict(), indent=2))
+        return 0
+    payload = info.as_dict()
+    if queue is not None and settings.remote.queues(args.reason):
+        queued = queue.enqueue(info)
+        payload["remote_queued"] = queued is not None
+        if queued is None:
+            payload["remote_hint"] = "queue full or unreadable; see `conand backups remote status`"
+    print(json.dumps(payload, indent=2))
     return 0
 
 
@@ -622,10 +717,13 @@ def cmd_restore(args: argparse.Namespace) -> int:
 
 
 def cmd_backups(args: argparse.Namespace) -> int:
+    command = getattr(args, "backups_command", None)
+    if command == "remote":
+        return _cmd_backups_remote(args)
     paths = _read_only_paths()
     log = _log()
     manager = BackupManager(load_settings(), paths, log)  # validation is cheap and gives retention
-    if args.action == "list":
+    if command == "list":
         entries = [manager.verify(path).as_dict() for path in manager.archives()]
         if args.json:
             print(json.dumps(entries, indent=2))
@@ -639,10 +737,307 @@ def cmd_backups(args: argparse.Namespace) -> int:
                     f"{entry['files']} files  build={entry['build']}  {entry['size']} bytes"
                 )
         return 0
-    if args.archive is None:
-        raise ConanError("backups verify needs an archive path")
-    info = manager.verify(args.archive.expanduser().resolve())
-    print(json.dumps(info.as_dict(), indent=2))
+    if command == "verify":
+        info = manager.verify(args.archive.expanduser().resolve())
+        if args.json:
+            print(json.dumps(info.as_dict(), indent=2))
+        else:
+            print(f"{info.path.name}: ok  {info.files} files  sha256={info.sha256}")
+        return 0
+    raise ConanError(f"unknown backups command {command!r}")  # pragma: no cover - argparse guards
+
+
+# --------------------------------------------------------------------------
+# v1.2 operator commands
+# --------------------------------------------------------------------------
+def _remote_components(settings: Settings, paths: Paths, log: Logger):
+    store = S3Store(settings.remote, log)
+    store.require()
+    queue = RemoteQueue(paths.remote_queue, log, max_backlog=settings.remote.max_backlog)
+    cipher = AgeCipher(settings.encryption, log) if settings.encryption.enabled else None
+    return store, queue, cipher
+
+
+def _remote_uploader(settings: Settings, paths: Paths, log: Logger, store: S3Store, queue: RemoteQueue, cipher):
+    return RemoteUploader(settings.remote, paths, log, queue, store, cipher, poll=0.5)
+
+
+def _cmd_backups_remote(args: argparse.Namespace) -> int:
+    settings, paths, log = _settings_and_paths(args)
+    command = args.remote_command
+    if command == "status":
+        queue = RemoteQueue(paths.remote_queue, log, max_backlog=settings.remote.max_backlog)
+        payload = {
+            "enabled": settings.remote.enabled,
+            "configured": settings.remote.configured,
+            "endpoint": settings.remote.endpoint_host,
+            "bucket": settings.remote.bucket,
+            "prefix": settings.remote.prefix,
+            "region": settings.remote.region,
+            "encryption": settings.encryption.enabled,
+            "retention": settings.remote.retention,
+            "queue_reasons": list(settings.remote.queue_reasons),
+            "max_backlog": settings.remote.max_backlog,
+            "queue": queue.stats(),
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+            return 0
+        print(f"enabled      {payload['enabled']}  configured={payload['configured']}")
+        print(f"endpoint     {payload['endpoint'] or '—'}  bucket={payload['bucket'] or '—'}")
+        print(f"prefix       {payload['prefix'] or '—'}  region={payload['region']}")
+        print(f"encryption   {payload['encryption']}  retention={payload['retention']}")
+        queue_stats = payload["queue"]
+        print(
+            f"queue        pending={queue_stats['pending']} running={queue_stats['running']} "
+            f"failed={queue_stats['failed']} uploaded={queue_stats['uploaded']}"
+        )
+        if queue_stats["oldest_pending_age"] is not None:
+            print(f"oldest       {queue_stats['oldest_pending_age']:.0f}s")
+        if queue_stats["last_error"]:
+            print(f"last error   {queue_stats['last_error']}")
+        return 0
+
+    store, queue, cipher = _remote_components(settings, paths, log)
+    if command == "list":
+        manifests = list_manifests(store, log)
+        if args.json:
+            print(json.dumps([manifest.as_dict() for manifest in manifests], indent=2))
+            return 0
+        if not manifests:
+            print("no remote backups")
+        for manifest in manifests:
+            print(
+                f"{manifest.backup_id}  {manifest.created_at}  {manifest.reason}  "
+                f"build={manifest.build or '—'}  {manifest.stored_size} bytes"
+                f"{'  encrypted' if manifest.encrypted else ''}"
+            )
+        return 0
+
+    if command == "verify":
+        manifest = store.read_manifest(args.backup_id)
+        work = None
+        if args.deep:
+            work = paths.remote_work
+            work.mkdir(parents=True, exist_ok=True, mode=0o700)
+        result = store.verify_manifest(manifest, deep=args.deep, work=work) if manifest else {}
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            print(f"{result.get('backup_id')}: ok  size={result.get('size')}  checksum={result.get('checksum')}")
+        return 0
+
+    if command == "sync":
+        uploader = _remote_uploader(settings, paths, log, store, queue, cipher)
+        retried = queue.retry_failed()
+        processed = uploader.drain(limit=100)
+        payload = {"retried": retried, "processed": processed, "queue": queue.stats()}
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"retried      {retried}")
+            print(f"processed    {processed}")
+            print(f"queue        pending={payload['queue']['pending']} failed={payload['queue']['failed']}")
+        return 0
+
+    if command == "prune":
+        if args.yes and args.dry_run:
+            raise ConanError("--yes and --dry-run are mutually exclusive")
+        in_flight = {op.backup_id for op in queue.load() if op.active}
+        if settings.remote.retention is None:
+            raise ConanError(
+                "remote retention is not configured",
+                hint="set BACKUP_REMOTE_RETENTION to the number of verified backups to keep",
+            )
+        result = prune_remote(store, settings.remote, log, in_flight=in_flight, apply=bool(args.yes))
+        if args.json:
+            print(json.dumps(result.as_dict(), indent=2))
+        else:
+            mode = "deleted" if args.yes else "dry run"
+            print(f"{mode}: {len(result.candidates)} candidate(s) of {result.total} manifest(s)")
+            for entry in result.candidates if not args.yes else result.deleted:
+                print(f"  {entry.backup_id}  {entry.size} bytes")
+            for entry in result.skipped:
+                print(f"  skipped {entry.backup_id}: {entry.note}")
+            if not args.yes:
+                print("re-run with --yes to delete them")
+        return 0
+
+    if command == "restore":
+        if args.yes and args.dry_run:
+            raise ConanError("--yes and --dry-run are mutually exclusive")
+        payload = recovery_restore(
+            settings,
+            paths,
+            log,
+            store,
+            cipher,
+            args.backup_id,
+            apply=bool(args.yes),
+            install=args.install,
+            skip_mods=args.skip_mods,
+        )
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            _print_recovery(payload)
+            if not args.yes:
+                print("dry run: re-run with --yes to restore")
+        return 0
+
+    raise ConanError(f"unknown remote command {command!r}")  # pragma: no cover - argparse guards
+
+
+def _print_recovery(payload: dict) -> None:
+    print(f"backup       {payload['backup_id']}")
+    manifest = payload.get("manifest") or {}
+    print(f"archive      {manifest.get('archive_name')}  {manifest.get('stored_size')} bytes")
+    print(f"encrypted    {payload.get('encrypted')}")
+    print(f"install      {'verified' if payload.get('install_ready') else 'missing (will be downloaded)'}")
+    for line in payload.get("steps") or []:
+        print(f"step         {line}")
+    for line in payload.get("warnings") or []:
+        print(f"warning      {line}")
+    if payload.get("pre_restore_archive"):
+        print(f"safety       {payload['pre_restore_archive']}")
+    if payload.get("mods"):
+        print(f"mods         {payload['mods']}")
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    settings, paths, log = _settings_and_paths(args)
+    report = run_doctor(settings, paths, log, online=args.online)
+    if args.json:
+        print(json.dumps(report.as_dict(), indent=2))
+        return report.exit_code
+    failed = 0
+    for check in report.checks:
+        if check.status == "fail":
+            failed += 1
+        print(f"[{check.status:<7}] {check.title}: {check.detail}")
+        if check.hint:
+            print(f"          hint: {check.hint}")
+    summary = report.as_dict()["summary"]
+    print(
+        f"{summary['pass']} pass, {summary['warn']} warn, {summary['fail']} fail, "
+        f"{summary['unknown']} unknown, {summary['n/a']} n/a"
+    )
+    return report.exit_code
+
+
+def cmd_diagnostics(args: argparse.Namespace) -> int:
+    if args.diagnostics_command != "export":
+        raise ConanError(f"unknown diagnostics command {args.diagnostics_command!r}")  # pragma: no cover
+    settings, paths, log = _settings_and_paths(args)
+    manifest = export_diagnostics(
+        settings,
+        paths,
+        log,
+        args.output,
+        include_logs=args.include_logs,
+    )
+    if args.json:
+        print(json.dumps(manifest, indent=2))
+    else:
+        print(f"wrote {args.output}  ({len(manifest['files'])} files)")
+        print("review it before sharing: redaction removes known secret shapes, not every detail")
+    return 0
+
+
+def cmd_metrics(args: argparse.Namespace) -> int:
+    settings = load_settings()
+    paths = _read_only_paths()
+    remote = None
+    if settings.remote.enabled:
+        queue = RemoteQueue(paths.remote_queue, _log(settings.log_level), max_backlog=settings.remote.max_backlog)
+        remote = queue.stats()
+    snapshot = collect(paths, remote=remote)
+    if args.json:
+        print(json.dumps(snapshot.as_dict(), indent=2))
+    else:
+        sys.stdout.write(render(snapshot).decode("utf-8"))
+    return 0
+
+
+def cmd_recovery(args: argparse.Namespace) -> int:
+    if args.recovery_command != "plan":
+        raise ConanError(f"unknown recovery command {args.recovery_command!r}")  # pragma: no cover
+    settings, paths, log = _settings_and_paths(args)
+    store = S3Store(settings.remote, log)
+    plan = recovery_plan(settings, paths, log, store, args.backup_id)
+    if args.json:
+        print(json.dumps(plan.as_dict(), indent=2))
+    else:
+        _print_recovery(plan.as_dict())
+    return 0
+
+
+def cmd_storage(args: argparse.Namespace) -> int:
+    settings, paths, log = _settings_and_paths(args)
+    if args.storage_command == "status":
+        payload = storage_status(settings, paths, log)
+        if args.json:
+            print(json.dumps(payload, indent=2))
+            return 0
+        for name, volume in payload["volumes"].items():
+            print(f"{name:<8} free {volume['free_human']} of {volume['total_bytes'] or 0} bytes")
+        backups = payload["backups"]
+        print(f"backups  {backups['archives']} archive(s), {backups['human']} (retention {backups['retention']})")
+        print(f"staging  {payload['staging']['entries']} entr(ies), {payload['staging']['bytes']} bytes")
+        print(
+            f"gens     {payload['generations']['count']} generation(s), {payload['generations']['human']}, "
+            f"active={', '.join(payload['generations']['active']) or '—'}"
+        )
+        print(f"orphans  {payload['orphans']['count']} abandoned work director(ies)")
+        return 0
+    if args.storage_command == "cleanup":
+        if args.yes and args.dry_run:
+            raise ConanError("--yes and --dry-run are mutually exclusive")
+        payload = storage_cleanup(settings, paths, log, apply=bool(args.yes))
+        if args.json:
+            print(json.dumps(payload, indent=2))
+            return 0
+        mode = "removed" if args.yes else "would remove"
+        print(f"{mode}: {len(payload['removed'] if args.yes else payload['candidates'])} artifact(s)")
+        for entry in payload["removed"] if args.yes else payload["candidates"]:
+            print(f"  {entry['kind']:<16} {entry['bytes']:>12}  {entry['path']}")
+        if not args.yes:
+            print("re-run with --yes to delete them")
+        return 0
+    raise ConanError(f"unknown storage command {args.storage_command!r}")  # pragma: no cover
+
+
+def cmd_crash_brake(args: argparse.Namespace) -> int:
+    from . import daemon as daemon_module
+
+    _settings, paths, log = _settings_and_paths(args)
+    brake = CrashBrake(
+        paths.crash_state,
+        log,
+        window=daemon_module.CRASH_WINDOW,
+        max_crashes=daemon_module.MAX_CRASHES,
+    )
+    if args.brake_command == "reset":
+        brake.reset("operator reset")
+        print(json.dumps({"reset": True}))
+        return 0
+    state = brake.status()
+    payload = {
+        "locked": state.locked,
+        "crashes": len(state.crashes),
+        "window_seconds": daemon_module.CRASH_WINDOW,
+        "reason": state.reason,
+        "locked_at": state.locked_at,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"locked    {payload['locked']}")
+        print(f"crashes   {payload['crashes']} in the last {int(payload['window_seconds'] / 60)} minutes")
+        if payload["reason"]:
+            print(f"reason    {payload['reason']}")
+        if payload["locked"]:
+            print("hint      run `conand crash-brake reset` after fixing the cause")
     return 0
 
 
