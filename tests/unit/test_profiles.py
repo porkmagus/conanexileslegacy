@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import stat
 from pathlib import Path
 
@@ -225,4 +224,3 @@ def test_custom_profile_changes_nothing(tmp_path: Path) -> None:
     assert result.profile == "custom"
     assert result.profile_keys == []
     assert ini.read_bytes() == before
-    _ = os

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 import sqlite3
-import stat
 from pathlib import Path
 
 import pytest
@@ -154,7 +153,6 @@ def test_read_only_target_does_not_leave_a_partial_world(tmp_path: Path) -> None
         target.saved_dir.chmod(0o755)
     assert not (target.saved_dir / "game.db").exists()
     assert not (target.saved_dir / ".import-game.db").exists()
-    _ = stat
 
 
 def test_interrupted_import_journal_is_reported_and_cleared(tmp_path: Path) -> None:

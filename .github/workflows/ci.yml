@@ -188,6 +188,13 @@ jobs:
               '
               echo
             done
+            for base in ubuntu:26.04 ubuntu:24.04; do
+              docker pull -q "$base" >/dev/null
+              echo "### base $base"
+              docker image inspect "$base" --format 'base_size_bytes={{.Size}}'
+            done
+            echo "### top layers (candidate)"
+            docker history --no-trunc --format '{{.Size}} {{.CreatedBy}}' "$IMAGE" | head -12
           } | tee runtime-inventory.txt
 
       - name: Upload the runtime inventory
