@@ -1,0 +1,68 @@
+name: Wine variants (experimental)
+
+# Isolated builds for the two Wine alternatives. Neither is the default and
+# neither is promoted: the job exists to measure them and to prove the selected
+# packaging can create a win64 prefix and run a Windows console command.
+# It never pushes an image.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 4 * * 2"
+
+permissions:
+  contents: read
+
+jobs:
+  variant:
+    name: Build and smoke-test ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: slim
+            args: "--build-arg WINE32=0"
+            note: "wine32:i386 omitted"
+          - name: winehq
+            args: "--build-arg WINE_FLAVOR=winehq"
+            note: "WineHQ stable 11 from the signed resolute repository"
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the variant
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 ${{ matrix.args }} \
+            -t "conanexileslegacy:variant-${{ matrix.name }}" ./src
+
+      - name: Wine prefix smoke test
+        run: |
+          set -euo pipefail
+          docker run --rm --platform linux/amd64 \
+            -v "$PWD/tools:/tools:ro" \
+            --entrypoint bash "conanexileslegacy:variant-${{ matrix.name }}" \
+            /tools/wine_prefix_smoke.sh
+
+      - name: Measure the variant
+        run: |
+          set -euo pipefail
+          mkdir -p inventory
+          python3 tools/image_inventory.py \
+            --image "conanexileslegacy:variant-${{ matrix.name }}" \
+            --label "${{ matrix.name }}" \
+            --json-out "inventory/${{ matrix.name }}.json" \
+            --markdown-out "inventory/${{ matrix.name }}.md" >/dev/null
+          cat "inventory/${{ matrix.name }}.md" | tee "inventory/${{ matrix.name }}.txt"
+
+      - name: Upload the measurement
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: wine-variant-${{ matrix.name }}
+          path: inventory/${{ matrix.name }}.*
+          retention-days: 90

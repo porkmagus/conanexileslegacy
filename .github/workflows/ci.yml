@@ -63,6 +63,9 @@ jobs:
       - name: Workflow structure
         run: python3 tools/check_workflows.py
 
+      - name: Base reference and OCI labels agree
+        run: python3 tools/check_base_labels.py src/Dockerfile
+
       - name: Python dependency audit (advisory)
         continue-on-error: true
         run: |
@@ -88,15 +91,19 @@ jobs:
           fi
 
   unit:
-    name: Unit tests (Python 3.12)
+    name: Unit tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.14"]
     steps:
       - uses: actions/checkout@v6
 
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
 
       - name: Install test dependencies
         run: |
@@ -110,7 +117,7 @@ jobs:
         run: python -m pytest -q
 
   remote-s3:
-    name: Remote backups against a real S3 service
+    name: Remote backups against a real S3 service (Python 3.14)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -118,7 +125,7 @@ jobs:
 
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: "3.14"
 
       - name: Install dependencies
         run: |
@@ -173,43 +180,64 @@ jobs:
       # The userspace change (24.04 -> 26.04, Wine 9 -> 10, Python 3.12 -> 3.14)
       # is measured against a control build of the same Dockerfile. The control
       # is not published and is not a support claim: it exists so the comparison
-      # in docs/development/v1.3-evidence.md is reproducible on one host/kernel.
+      # in docs/development/v1.3-hardening.md is reproducible on one host/kernel.
       - name: Build the 24.04 control image
-        run: docker build --platform linux/amd64 --build-arg UBUNTU_IMAGE=ubuntu:24.04 -t "$IMAGE-control" ./src
-
-      - name: Runtime inventory (candidate and control)
         run: |
           set -euo pipefail
-          {
-            for tag in "$IMAGE" "$IMAGE-control"; do
-              echo "### $tag"
-              docker image inspect "$tag" --format 'image_size_bytes={{.Size}}'
-              docker run --rm --platform linux/amd64 --entrypoint bash "$tag" -c '
-                . /etc/os-release; echo "os=$PRETTY_NAME"; echo "version_id=$VERSION_ID"
-                echo "python=$(python3 -V 2>&1)"
-                echo "wine=$(wine --version 2>&1)"
-                echo "age=$(age --version 2>&1)"
-                echo "sqlite=$(sqlite3 --version | cut -d" " -f1)"
-                echo "steamcmd=$(test -f /opt/steamcmd/steamcmd.sh && echo present || echo missing)"
-                dpkg-query -W python3 wine wine64 wine32 lib32gcc-s1 lib32stdc++6 xvfb xauth age sqlite3 curl tar gzip 2>/dev/null | sort
-              '
-              echo
-            done
-            for base in ubuntu:26.04 ubuntu:24.04; do
-              docker pull -q "$base" >/dev/null
-              echo "### base $base"
-              docker image inspect "$base" --format 'base_size_bytes={{.Size}}'
-            done
-            echo "### top layers (candidate)"
-            docker history --no-trunc --format '{{.Size}} {{.CreatedBy}}' "$IMAGE" | head -12
-          } | tee runtime-inventory.txt
+          control_digest="$(docker buildx imagetools inspect ubuntu:24.04 --format '{{.Manifest.Digest}}')"
+          echo "control base digest: $control_digest"
+          docker build --platform linux/amd64 \
+            --build-arg UBUNTU_IMAGE="ubuntu:24.04@${control_digest}" \
+            --build-arg BASE_NAME=ubuntu:24.04 \
+            --build-arg BASE_DIGEST="$control_digest" \
+            -t "$IMAGE-control" ./src
 
-      - name: Upload the runtime inventory
+      - name: Image attribution (candidate and control)
+        run: |
+          set -euo pipefail
+          mkdir -p inventory
+          python3 tools/image_inventory.py --image "$IMAGE" --label candidate \
+            --json-out inventory/candidate.json --markdown-out inventory/candidate.md >/dev/null
+          python3 tools/image_inventory.py --image "$IMAGE-control" --label control \
+            --json-out inventory/control.json --markdown-out inventory/control.md \
+            --compare-to inventory/candidate.json >/dev/null
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          for name in ("candidate", "control"):
+              data = json.loads(Path(f"inventory/{name}.json").read_text())
+              print(f"{name}: {data['size_bytes']} bytes, {len(data['packages'])} packages, "
+                    f"os={data['os']}, wine={data['wine']}, python={data['python']}")
+          PY
+          cat inventory/candidate.md inventory/control.md | tee runtime-inventory.txt
+          docker image inspect ubuntu:26.04 --format 'base_26_04_size_bytes={{.Size}}' | tee -a runtime-inventory.txt
+          docker image inspect ubuntu:24.04 --format 'base_24_04_size_bytes={{.Size}}' | tee -a runtime-inventory.txt
+
+      - name: Upload the attribution
         uses: actions/upload-artifact@v6
         with:
-          name: runtime-inventory
-          path: runtime-inventory.txt
+          name: image-attribution
+          path: |
+            inventory/candidate.json
+            inventory/candidate.md
+            inventory/control.json
+            inventory/control.md
+            runtime-inventory.txt
           retention-days: 90
+
+      - name: Production venv and CLI JSON contracts inside the image
+        run: |
+          set -euo pipefail
+          docker run --rm --platform linux/amd64 --entrypoint /opt/conand/venv/bin/python "$IMAGE" \
+            -c "import sys, boto3, prometheus_client; print('python', sys.version.split()[0], 'boto3', boto3.__version__)"
+          for command in "profile list --json" "config validate --json" "mods status --json" \
+                         "storage status --json" "doctor --json" "status --json"; do
+            echo "--- conand $command"
+            docker run --rm --platform linux/amd64 \
+              -e ADMIN_PASSWORD=ci-password-1 \
+              --entrypoint conand "$IMAGE" $command > /tmp/out.json || true
+            python3 -c "import json,sys; data=json.load(open('/tmp/out.json')); print('json keys:', sorted(data)[:8])"
+          done
 
       - name: Runtime dependencies and age are present in the image
         run: |
@@ -224,6 +252,12 @@ jobs:
             --entrypoint bash \
             -v "$PWD/tests:/tests:ro" \
             "$IMAGE" /tests/integration/run.sh
+
+      - name: Wine prefix smoke test (default build)
+        run: |
+          docker run --rm --platform linux/amd64 \
+            -v "$PWD/tools:/tools:ro" \
+            --entrypoint bash "$IMAGE" /tools/wine_prefix_smoke.sh
 
       - name: Vulnerability scan (advisory)
         uses: aquasecurity/trivy-action@v0.36.0
@@ -240,6 +274,68 @@ jobs:
         uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-results.sarif
+
+      # Comparative evidence, same scanner and database date for both images.
+      # The published v1.2 artifact is public, so this needs no credentials.
+      - name: Pull the published v1.2 baseline for comparison
+        run: docker pull --platform linux/amd64 ghcr.io/porkmagus/conanexileslegacy:1.2.0
+
+      - name: Scan the published v1.2 baseline (JSON, advisory)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ghcr.io/porkmagus/conanexileslegacy:1.2.0
+          format: json
+          output: trivy-baseline.json
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+
+      - name: Scan the candidate (JSON, advisory)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}
+          format: json
+          output: trivy-candidate.json
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+
+      - name: Summarise the two scans
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
+          summary = {}
+          for name in ("baseline", "candidate"):
+              data = json.loads(Path(f"trivy-{name}.json").read_text())
+              counts = dict.fromkeys(SEVERITIES, 0)
+              packages = set()
+              for result in data.get("Results") or []:
+                  for finding in result.get("Vulnerabilities") or []:
+                      counts[finding.get("Severity", "UNKNOWN")] = counts.get(finding.get("Severity", "UNKNOWN"), 0) + 1
+                      packages.add(f"{finding.get('PkgName')}@{finding.get('InstalledVersion')}")
+              summary[name] = {"counts": counts, "packages": sorted(packages)}
+              print(name, counts, f"{len(packages)} package(s)")
+          Path("trivy-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+          with open("runtime-inventory.txt", "a", encoding="utf-8") as sink:
+              sink.write("\n### vulnerability summary (CRITICAL,HIGH, unfixed ignored)\n")
+              for name, data in summary.items():
+                  sink.write(f"{name}: {data['counts']}\n")
+          PY
+
+      - name: Upload the comparative scan
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: vulnerability-comparison
+          path: |
+            trivy-baseline.json
+            trivy-candidate.json
+            trivy-summary.json
+          retention-days: 90
 
   release-logic:
     name: Release promotion dry run
