@@ -250,7 +250,7 @@ jobs:
           docker run --rm --platform linux/amd64 --entrypoint /opt/conand/venv/bin/python "$IMAGE" \
             -c "import sys, boto3, prometheus_client; print('python', sys.version.split()[0], 'boto3', boto3.__version__)"
           for command in "profile list --json" "config validate --json" "mods status --json" \
-                         "storage status --json" "doctor --json" "status --json"; do
+                         "storage status --json" "doctor --json"; do
             echo "--- conand $command"
             # Through the entrypoint: it remaps the conan user to PUID/PGID, which
             # a bare `--entrypoint conand` would skip.
@@ -266,6 +266,13 @@ jobs:
               print("json keys:", sorted(data)[:8])
           PY
           done
+          # `status --json` is documented to print a sentence (not JSON) when the
+          # runtime has never started; assert that contract instead.
+          status_out="$(docker run --rm --platform linux/amd64 -e ADMIN_PASSWORD=ci-password-1 \
+            "$IMAGE" status --json 2>/dev/null || true)"
+          echo "--- conand status --json"
+          echo "$status_out"
+          grep -q "no runtime state" <<< "$status_out"
 
       - name: SteamCMD 32-bit bootstrap works
         run: |
