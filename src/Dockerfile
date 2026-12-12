@@ -121,8 +121,11 @@ RUN set -eux; \
     # The base image pins package versions from its build date. `install` does
     # not upgrade packages that are already present, so a CVE fixed in a newer
     # security pocket (for example glibc 2.43-2ubuntu2.8) would never arrive.
-    # Upgrade first, keep conffiles, and accept the extra layer: this is the
-    # "cold build fetches current security packages" rule.
+    # Upgrade first, keep conffiles: this is the "cold build fetches current
+    # security packages" rule. It shares the install layer below, so the cost is
+    # build-time fetch and a larger layer, not an extra layer. Plain `upgrade`
+    # never adds or removes packages: a fix that needs a new binary package
+    # must be added to the install list by hand.
     apt-get $APT_OPTS -y -o "Dpkg::Options::=--force-confold" upgrade; \
     base="age ca-certificates curl tar gzip locales procps python3 sqlite3 tzdata xauth xvfb lib32gcc-s1 lib32stdc++6"; \
     if [ "$WINE_FLAVOR" = "winehq" ]; then \
