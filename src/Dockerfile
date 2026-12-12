@@ -115,6 +115,12 @@ RUN set -eux; \
     case "$WINE32" in 0|1) ;; *) echo "WINE32 must be 0 or 1"; exit 1 ;; esac; \
     dpkg --add-architecture i386; \
     apt-get update; \
+    # The base image pins package versions from its build date. `install` does
+    # not upgrade packages that are already present, so a CVE fixed in a newer
+    # security pocket (for example glibc 2.43-2ubuntu2.8) would never arrive.
+    # Upgrade first, keep conffiles, and accept the extra layer: this is the
+    # "cold build fetches current security packages" rule.
+    apt-get -y -o "Dpkg::Options::=--force-confold" upgrade; \
     base="age ca-certificates curl tar gzip locales procps python3 sqlite3 tzdata xauth xvfb lib32gcc-s1 lib32stdc++6"; \
     if [ "$WINE_FLAVOR" = "winehq" ]; then \
         apt-get install -y --no-install-recommends $base gnupg; \
