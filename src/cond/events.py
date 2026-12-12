@@ -93,7 +93,7 @@ class NotifyConfig:
     url: str = ""
     events: frozenset[str] = DEFAULT_CATEGORIES
     server_name: str = "Conan Exiles Legacy"
-    version: str = "1.1.0"
+    version: str = __version__
 
     @classmethod
     def from_settings(cls, settings: Any) -> NotifyConfig:
