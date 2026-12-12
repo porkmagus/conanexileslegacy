@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import resource
@@ -187,7 +188,7 @@ def main() -> None:
     args = parser.parse_args()
 
     work = Path(tempfile.mkdtemp(prefix="bench-cond-"))
-    log = Logger("warn", stream=open(os.devnull, "w"))
+    log = Logger("warn", stream=io.StringIO())
     try:
         fixtures: dict[str, Path] = {}
         t = time.monotonic()
@@ -291,8 +292,8 @@ def main() -> None:
         scratch.unlink()
 
         # 6. remote queue + fake-S3 upload path -----------------------------
-        from cond.remotequeue import RemoteQueue
         from cond.backup import ArchiveInfo
+        from cond.remotequeue import RemoteQueue
 
         queue = RemoteQueue(work / "remote-queue.json", log, max_backlog=1000)
         payload = work / "queue-payload.tar.gz"
@@ -318,6 +319,7 @@ def main() -> None:
 
         sys.path.insert(0, str(ROOT / "tests" / "unit"))
         from fake_s3 import FakeS3Client
+
         from cond.envcfg import RemoteSettings
         from cond.remote import S3Store
 
