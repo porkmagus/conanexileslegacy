@@ -195,4 +195,9 @@ def test_retention_is_scoped_and_opt_in(tmp_path, store):
     assert dry.deleted == []
     result = prune(store, policy, log, apply=True)
     assert len(result.deleted) == 1
-    assert [item.backup_id for item in list_manifests(store, log)] == [second.backup_id]
+    # Both archives can share the same second, in which case "newest" is a tie
+    # broken by backup id. Assert the invariant, not which one wins the tie.
+    remaining = [item.backup_id for item in list_manifests(store, log)]
+    assert len(remaining) == 1
+    assert remaining[0] in {info.backup_id, second.backup_id}
+    assert result.deleted[0].backup_id != remaining[0]
