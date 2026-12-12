@@ -9,7 +9,7 @@
 # an already-running service (the bucket must be creatable there).
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 port="${S3MOCK_PORT:-9090}"
 image="${S3MOCK_IMAGE:-adobe/s3mock:5.2.3}"
 container="conand-s3mock-$$"
