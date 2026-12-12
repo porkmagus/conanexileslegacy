@@ -46,7 +46,7 @@ Reproduce with `tools/bench.py --phase compression --phase worker --size-mb 32 -
 | P4 Backup compression tradeoff | **PASS (synthetic)** | levels 1/3/6/9 measured; restore/verify still pass; default unchanged |
 | P5 Metrics/idle overhead | **PARTIAL** | `loop_lag`/`worker` added; no before/after idle CPU measurement (no Docker locally) |
 | P6 Security/failure tests | **PASS (unit)** | stale candidate, changed selection, missing staging, worker error, backup-busy deferral |
-| P7 Existing + new tests | **PASS** | 511 tests locally on 3.12 and 3.14; CI matrix + container suite on the PR |
+| P7 Existing + new tests | **PASS** | 512 tests locally on 3.12 and 3.14; CI matrix + container suite on PR #14 |
 | P8 Native game/client | **NOT RUN** | no authorised host/client |
 | P9 Native CPU/memory/tick | **NOT RUN** | no native baseline; no verified tick counter |
 | P10 Native soak/recovery | **NOT RUN** | needs host; commands in `docs/development/acceptance/` |

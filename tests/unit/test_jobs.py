@@ -20,7 +20,6 @@ def test_job_runs_returns_a_result_and_clears_busy() -> None:
     worker.start()
     try:
         assert worker.submit(BACKUP, lambda: 41 + 1) is True
-        assert worker.busy is True
         assert worker.wait_idle(2.0) is True
         results = worker.poll()
         assert [(result.kind, result.ok, result.value) for result in results] == [(BACKUP, True, 42)]

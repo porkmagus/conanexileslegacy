@@ -22,14 +22,16 @@ FROM ${UBUNTU_IMAGE} AS python-deps
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG DEBIAN_FRONTEND=noninteractive
+# Ubuntu's archive occasionally stalls on IPv6 from CI runners; bound every
+# fetch and retry instead of hanging a build for ten minutes.
+ARG APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::ForceIPv4=true"
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
+RUN apt-get $APT_OPTS update \
+    && apt-get $APT_OPTS install -y --no-install-recommends \
         ca-certificates \
         python3 \
         python3-venv \
     && rm -rf /var/lib/apt/lists/*
-
 COPY requirements.txt /tmp/requirements.txt
 RUN python3 -m venv /opt/conand/venv \
     && /opt/conand/venv/bin/python -m pip install \
@@ -79,7 +81,8 @@ LABEL org.opencontainers.image.title="Conan Exiles Legacy — Dedicated Server f
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG DEBIAN_FRONTEND=noninteractive
-ARG STEAMCMD_URL=https://steamcdn-a.akamaihd.net/client/steamcmd_linux.tar.gz
+ARG APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::ForceIPv4=true"
+ARG STEAMCMD_URL=https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz
 # Wine selection. The default is the distribution's security-maintained build
 # with 32-bit Wine installed (the v1.2 behaviour). Both alternatives are
 # experimental and are not the default:
@@ -114,16 +117,16 @@ RUN set -eux; \
     case "$WINE_FLAVOR" in distro|winehq) ;; *) echo "unknown WINE_FLAVOR=$WINE_FLAVOR"; exit 1 ;; esac; \
     case "$WINE32" in 0|1) ;; *) echo "WINE32 must be 0 or 1"; exit 1 ;; esac; \
     dpkg --add-architecture i386; \
-    apt-get update; \
+    apt-get $APT_OPTS update; \
     # The base image pins package versions from its build date. `install` does
     # not upgrade packages that are already present, so a CVE fixed in a newer
     # security pocket (for example glibc 2.43-2ubuntu2.8) would never arrive.
     # Upgrade first, keep conffiles, and accept the extra layer: this is the
     # "cold build fetches current security packages" rule.
-    apt-get -y -o "Dpkg::Options::=--force-confold" upgrade; \
+    apt-get $APT_OPTS -y -o "Dpkg::Options::=--force-confold" upgrade; \
     base="age ca-certificates curl tar gzip locales procps python3 sqlite3 tzdata xauth xvfb lib32gcc-s1 lib32stdc++6"; \
     if [ "$WINE_FLAVOR" = "winehq" ]; then \
-        apt-get install -y --no-install-recommends $base gnupg; \
+        apt-get $APT_OPTS install -y --no-install-recommends $base gnupg; \
         install -d -m 0755 /etc/apt/keyrings; \
         curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
             https://dl.winehq.org/wine-builds/winehq.key \
@@ -137,12 +140,12 @@ RUN set -eux; \
             'Architectures: amd64' \
             'Signed-By: /etc/apt/keyrings/winehq-archive.key' \
             > /etc/apt/sources.list.d/winehq.sources; \
-        apt-get update; \
-        apt-get install -y --install-recommends winehq-stable; \
+        apt-get $APT_OPTS update; \
+        apt-get $APT_OPTS install -y --install-recommends winehq-stable; \
     else \
         packages="$base wine wine64"; \
         if [ "$WINE32" = "1" ]; then packages="$packages wine32:i386"; fi; \
-        apt-get install -y --no-install-recommends $packages; \
+        apt-get $APT_OPTS install -y --no-install-recommends $packages; \
     fi; \
     command -v wine >/dev/null || { echo "the selected Wine flavour did not install a wine command"; exit 1; }; \
     locale-gen C.UTF-8; \

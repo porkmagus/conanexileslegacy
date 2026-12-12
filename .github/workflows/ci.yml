@@ -48,8 +48,15 @@ jobs:
       - name: ShellCheck
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq shellcheck
+          # GitHub's Ubuntu image ships shellcheck. Only reach for apt when it is
+          # absent: an `apt-get update` on the runner also touches third-party
+          # repositories (for example packages.microsoft.com) whose outages have
+          # nothing to do with this project.
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq shellcheck
+          fi
+          shellcheck --version
           while IFS= read -r script; do
             shellcheck --severity=warning "$script"
           done < <(find src tests tools -name '*.sh' -type f | sort)
@@ -196,18 +203,28 @@ jobs:
 
       # The userspace change (24.04 -> 26.04, Wine 9 -> 10, Python 3.12 -> 3.14)
       # is measured against a control build of the same Dockerfile. The control
-      # is not published and is not a support claim: it exists so the comparison
-      # in docs/development/v1.3-hardening.md is reproducible on one host/kernel.
-      - name: Build the 24.04 control image
+      # is not published and is not a support claim: it exists so the size
+      # comparison is reproducible on one host/kernel.
+      #
+      # It is evidence, not a gate: archive.ubuntu.com occasionally stalls on the
+      # ~200 MB Wine debs (measured: 578 s + 491 s in one run). The build is
+      # time-bounded and allowed to fail so a slow mirror cannot hold the whole
+      # job hostage; the attribution step reports the control as absent.
+      - name: Build the 24.04 control image (evidence, non-blocking)
+        # Only on a manual dispatch: the comparison is milestone evidence, not a
+        # per-PR gate, and the Wine downloads make it slow on a shared runner.
+        if: github.event_name == 'workflow_dispatch'
+        continue-on-error: true
         run: |
           set -euo pipefail
           control_digest="$(docker buildx imagetools inspect ubuntu:24.04 --format '{{.Manifest.Digest}}')"
           echo "control base digest: $control_digest"
-          docker build --platform linux/amd64 \
+          timeout 1200 docker build --platform linux/amd64 \
             --build-arg UBUNTU_IMAGE="ubuntu:24.04@${control_digest}" \
             --build-arg BASE_NAME=ubuntu:24.04 \
             --build-arg BASE_DIGEST="$control_digest" \
-            -t "$IMAGE-control" ./src
+            -t "$IMAGE-control" ./src \
+            || echo "::warning::the 24.04 control build did not finish within 20 minutes; the size comparison will be skipped"
 
       - name: Image attribution (candidate and control)
         run: |
@@ -215,14 +232,23 @@ jobs:
           mkdir -p inventory
           python3 tools/image_inventory.py --image "$IMAGE" --label candidate \
             --json-out inventory/candidate.json --markdown-out inventory/candidate.md >/dev/null
-          python3 tools/image_inventory.py --image "$IMAGE-control" --label control \
-            --json-out inventory/control.json --markdown-out inventory/control.md \
-            --compare-to inventory/candidate.json >/dev/null
+          if docker image inspect "$IMAGE-control" >/dev/null 2>&1; then
+            python3 tools/image_inventory.py --image "$IMAGE-control" --label control \
+              --json-out inventory/control.json --markdown-out inventory/control.md \
+              --compare-to inventory/candidate.json >/dev/null
+          else
+            echo "control image absent (dispatch-only comparison); recording the candidate only" \
+              | tee inventory/control.md
+          fi
           python3 - <<'PY'
           import json
           from pathlib import Path
           for name in ("candidate", "control"):
-              data = json.loads(Path(f"inventory/{name}.json").read_text())
+              path = Path(f"inventory/{name}.json")
+              if not path.exists():
+                  print(f"{name}: absent (control build skipped)")
+                  continue
+              data = json.loads(path.read_text())
               print(f"{name}: {data['size_bytes']} bytes, {len(data['packages'])} packages, "
                     f"os={data['os']}, wine={data['wine']}, python={data['python']}")
           PY
@@ -233,6 +259,7 @@ jobs:
           docker image inspect ubuntu:24.04 --format 'base_24_04_size_bytes={{.Size}}' | tee -a runtime-inventory.txt
 
       - name: Upload the attribution
+        if: always()
         uses: actions/upload-artifact@v6
         with:
           name: image-attribution
@@ -243,6 +270,7 @@ jobs:
             inventory/control.md
             runtime-inventory.txt
           retention-days: 90
+          if-no-files-found: warn
 
       - name: Production venv and CLI JSON contracts inside the image
         run: |
