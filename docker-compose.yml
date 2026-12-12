@@ -1,16 +1,56 @@
-# Conan Exiles Legacy — canonical deployment (pre-built image).
+# Conan Exiles Legacy — canonical deployment (Docker Standalone and Portainer).
 #
-#   cp .env.example .env      # set ADMIN_PASSWORD
-#   docker compose up -d
+# This one file is the whole deployment. Paste it into Portainer's stack editor
+# or keep it next to `docker compose`. There is no `.env` to create, no include,
+# no sidecar and no build step: every supported setting is an `environment:`
+# entry you can edit right here.
 #
-# `latest` is the moving release tag. Pin :1.1.0 (or a later version) for a
-# reproducible deployment.
+#   docker compose up -d          # or "Deploy the stack" in Portainer
 #
-# To build the runtime from source instead:
+# The only thing you must change is ADMIN_PASSWORD below. It is declared as a
+# required interpolation, so the stack refuses to start while it is empty rather
+# than booting a server with a default password.
+#
+# ---------------------------------------------------------------------------
+# How to read this file
+# ---------------------------------------------------------------------------
+# * ACTIVE lines are the recommended defaults. They work as-is.
+# * COMMENTED lines are settings whose *presence* changes behaviour (a mod
+#   list, an INI override, a collection, a secret alternative, RCON). Removing
+#   the `#` opts in; leaving them commented leaves the existing volume and INI
+#   exactly as they are. An empty value is not the same as an absent one:
+#     - `MOD_IDS` absent  -> the managed mod list on the volume is preserved
+#     - `MOD_IDS: ""`     -> the managed mod list is emptied (mods are removed)
+#   Keep that difference when you edit: it is why those lines are commented
+#   instead of written as `"${MOD_IDS:-}"`.
+# * `${NAME:-default}` reads a shell/`.env`/Portainer variable when one exists
+#   and falls back to the documented default. `.env` files and Portainer's
+#   environment-variable editor still work; an explicit value in this file wins
+#   over an `.env` value for the same name, and an empty string is a value.
+# * Secrets in this file are visible to anyone who can read the stack file or
+#   run `docker inspect`. The `_FILE` alternatives (RCON, Discord, remote
+#   storage, encryption identity) read the secret from a mounted file instead.
+#
+# ---------------------------------------------------------------------------
+# Volumes, ports and safety
+# ---------------------------------------------------------------------------
+# `name:` is pinned so an existing `conanexileslegacy_legacy_*` volume keeps
+# being used even if the directory is renamed. Do not rename the volumes or the
+# service: the runtime, the backups and the mod generations all live on them.
+#
+# `latest` is the moving release tag. Pin a version tag (for example :1.3.0)
+# for a reproducible deployment.
+#
+# RCON and the metrics endpoint are NOT published. Leave them private to the
+# container unless you have a firewall rule or an SSH tunnel.
+#
+# To change a game port, edit GAME_PORT *and* its neighbour PINGER_PORT here,
+# and update the matching entries under `ports:` — the server binds GAME_PORT
+# and GAME_PORT+1 (the server-list pinger), and the runtime refuses to start if
+# only one of them is published.
+#
+# To build the runtime from source instead of pulling the image:
 #   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
-#
-# The project name is pinned so an existing `conanexileslegacy_legacy_*` volume
-# keeps being used even if the clone directory is renamed.
 name: conanexileslegacy
 
 services:
@@ -18,28 +58,262 @@ services:
     image: ghcr.io/porkmagus/conanexileslegacy:latest
     platform: linux/amd64
     init: true
-    restart: unless-stopped
-    # The runtime asks the game to save and exit (SIGINT), waits, then escalates.
+    # Ask the server to save and exit (SIGINT), then escalate. Never lower this
+    # below the time the world needs to write its database.
     stop_grace_period: 180s
+    restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    env_file:
-      - .env
+
     environment:
-      # Always passed so the runtime can reject a game port whose neighbour is
-      # not published (the server binds GAME_PORT+1 for the server-list pinger).
+      # =====================================================================
+      # Required
+      # =====================================================================
+      # In-game admin password: at least 8 characters, not a placeholder, and
+      # different from every other password. Replace the value below.
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in this file before deploying}"
+
+      # =====================================================================
+      # Identity
+      # =====================================================================
+      SERVER_NAME: "${SERVER_NAME:-Conan Exiles Legacy}"
+      # Empty means an open server. Set a value to require a join password.
+      SERVER_PASSWORD: "${SERVER_PASSWORD:-}"
+      MAX_PLAYERS: "${MAX_PLAYERS:-20}"
+      # Server-browser region: 0 Europe, 1 North America, 2 Asia,
+      # 3 Australia, 4 South America, 5 Japan. Commented = keep the INI value.
+      # SERVER_REGION: "1"
+      # One of the bundled presets; see docs/configuration.md.
+      # SERVER_PROFILE: "pve-relaxed"
+      TZ: "${TZ:-UTC}"
+
+      # =====================================================================
+      # Network
+      # =====================================================================
+      GAME_PORT: "${GAME_PORT:-7777}"
+      # Must be GAME_PORT + 1 for the server-list pinger; publish both.
       PINGER_PORT: "${PINGER_PORT:-7778}"
+      # Steam query (A2S) port, used by `conand status` and the healthcheck.
+      QUERY_PORT: "${QUERY_PORT:-27015}"
+
+      # =====================================================================
+      # Gameplay overrides (only applied when present; existing worlds are
+      # never rewritten). Uncomment one line at a time and keep the rest off.
+      # =====================================================================
+      # PVP_ENABLED: "false"
+      # DROP_ON_DEATH: "false"
+      # XP_MULTIPLIER: "1.0"
+      # HARVEST_MULTIPLIER: "1.0"
+      # CRAFTING_MULTIPLIER: "1.0"
+      # CRAFTING_COST_MULTIPLIER: "1.0"
+
+      # =====================================================================
+      # Mods — exactly one source of truth, or none
+      # =====================================================================
+      # Comma-separated Workshop ids in load order. Commented = preserve the
+      # modlist already on the volume. `MOD_IDS: ""` (an explicit empty string)
+      # means "manage an empty list" and removes managed mods — be deliberate.
+      # MOD_IDS: "901911361,1234567890"
+      # Workshop collection id, resolved to its ordered item list on start.
+      # Mutually exclusive with MOD_IDS.
+      # MOD_COLLECTION_ID: "1234567890"
+      # Pin the exact ordered set from a lockfile written with
+      # `conand mods lock`. Mutually exclusive with MOD_IDS and MOD_COLLECTION_ID.
+      # MOD_LOCK_FILE: "/conanexiles/.conand/modlock.json"
+      # Refuse to drop items Steam reports as unavailable (private/removed).
+      MOD_SKIP_UNAVAILABLE: "false"
+      # Allow the managed set to become empty.
+      MOD_ALLOW_EMPTY: "false"
+      # Poll Workshop metadata on this interval (seconds). Unset = no polling.
+      # MOD_CHECK_INTERVAL: "1800"
+      # Pre-1.1 behaviour: poll a manual MOD_IDS list on the update cadence.
+      MOD_UPDATE_CHECK: "false"
+      # How many superseded generations stay on disk for rollback (1-10).
+      MOD_KEEP_GENERATIONS: "${MOD_KEEP_GENERATIONS:-2}"
+
+      # =====================================================================
+      # Updates
+      # =====================================================================
+      # Check the Legacy depot for a new build. Disabling this never installs a
+      # half-updated depot; it only stops the automatic check.
+      AUTO_UPDATE: "${AUTO_UPDATE:-true}"
+      # Seconds between build checks.
+      UPDATE_INTERVAL: "${UPDATE_INTERVAL:-1800}"
+
+      # =====================================================================
+      # Scheduled maintenance
+      # =====================================================================
+      # Local times, e.g. "04:00,16:00". Commented = no scheduled restarts.
+      # RESTART_SCHEDULE: "04:00"
+      # Days the schedule applies to, e.g. "*" or "mon,wed,fri".
+      # RESTART_DAYS: "*"
+      # Warning thresholds (minutes) announced over RCON before a restart.
+      # MAINTENANCE_WARN_MINUTES: "15,5,1"
+      # What to do when a scheduled slot is due: immediate, empty or defer.
+      MAINTENANCE_PLAYER_POLICY: "${MAINTENANCE_PLAYER_POLICY:-immediate}"
+      # How long an `empty` or `defer` policy may wait (seconds).
+      # MAINTENANCE_MAX_DEFER_SECONDS: "3600"
+      # Force the restart when the deferral window ends even with players on.
+      MAINTENANCE_FORCE_AFTER_DEFER: "${MAINTENANCE_FORCE_AFTER_DEFER:-false}"
+
+      # =====================================================================
+      # Backups (local)
+      # =====================================================================
+      BACKUP_ENABLED: "${BACKUP_ENABLED:-true}"
+      # Seconds between scheduled backups.
+      BACKUP_INTERVAL: "${BACKUP_INTERVAL:-21600}"
+      # How many local archives to keep (1-365).
+      BACKUP_RETENTION: "${BACKUP_RETENTION:-7}"
+      # Compression level 1-9; 9 is the default because backups are idle work.
+      BACKUP_COMPRESSION_LEVEL: "${BACKUP_COMPRESSION_LEVEL:-9}"
+      # Run compression at the lowest CPU priority.
+      BACKUP_LOW_PRIORITY: "${BACKUP_LOW_PRIORITY:-false}"
+
+      # =====================================================================
+      # Offsite storage (S3-compatible) — off by default
+      # =====================================================================
+      BACKUP_REMOTE_ENABLED: "${BACKUP_REMOTE_ENABLED:-false}"
+      # BACKUP_REMOTE_ENDPOINT: "https://s3.example.com"
+      # BACKUP_REMOTE_BUCKET: "conan-backups"
+      # Object key prefix, for example "legacy/prod".
+      # BACKUP_REMOTE_PREFIX: "legacy/prod"
+      # BACKUP_REMOTE_REGION: "us-east-1"
+      # Path-style addressing for MinIO and similar: true or false.
+      # BACKUP_REMOTE_PATH_STYLE: "true"
+      # Allow plain http (only for a local endpoint you control).
+      # BACKUP_REMOTE_ALLOW_HTTP: "false"
+      # Extra CA bundle for a private endpoint.
+      # BACKUP_REMOTE_CA_BUNDLE: "/etc/ssl/private-ca.pem"
+      # BACKUP_REMOTE_TIMEOUT: "30"
+      # BACKUP_REMOTE_RETRIES: "4"
+      # Max queued uploads before new ones are refused (bounded backlog).
+      # BACKUP_REMOTE_MAX_BACKLOG: "20"
+      # Offsite retention (objects). Unset = keep everything you upload.
+      # BACKUP_REMOTE_RETENTION: "30"
+      # Free space required on /backups before an upload is attempted (GiB).
+      # BACKUP_REMOTE_MIN_FREE_GB: "2.0"
+      # Which backup reasons are uploaded: scheduled,manual,pre-update.
+      # BACKUP_REMOTE_QUEUE_REASONS: "scheduled,manual,pre-update"
+      # Credentials: prefer the *_FILE form with a mounted file. The inline
+      # AWS_* pair is read as a convenience and is visible in `docker inspect`.
+      # BACKUP_REMOTE_ACCESS_KEY_FILE: "/run/secrets/s3-access-key"
+      # BACKUP_REMOTE_SECRET_KEY_FILE: "/run/secrets/s3-secret-key"
+      # BACKUP_REMOTE_SESSION_TOKEN_FILE: "/run/secrets/s3-session-token"
+      # AWS_ACCESS_KEY_ID: "AKIA..."
+      # AWS_SECRET_ACCESS_KEY: "..."
+      # Client-side encryption (age). Fails closed: a missing key or cipher
+      # stops the upload instead of sending plaintext.
+      # BACKUP_ENCRYPTION_ENABLED: "true"
+      # BACKUP_ENCRYPTION_RECIPIENT: "age1..."
+      # BACKUP_ENCRYPTION_RECIPIENT_FILE: "/run/secrets/age-recipient"
+      # BACKUP_ENCRYPTION_IDENTITY_FILE: "/run/secrets/age-identity"
+
+      # =====================================================================
+      # RCON (private; the port stays unpublished)
+      # =====================================================================
+      RCON_ENABLED: "${RCON_ENABLED:-false}"
+      # RCON_PASSWORD: "change-me-too"
+      # RCON_PASSWORD_FILE: "/run/secrets/rcon-password"
+      RCON_PORT: "${RCON_PORT:-25575}"
+
+      # =====================================================================
+      # Metrics and resource warnings (private; the port stays unpublished)
+      # =====================================================================
+      METRICS_ENABLED: "${METRICS_ENABLED:-false}"
+      # METRICS_BIND: "0.0.0.0"
+      # METRICS_PORT: "9109"
+      # METRICS_SAMPLE_INTERVAL: "15"
+      # Percent thresholds; unset turns that warning off.
+      # RESOURCE_DISK_WARN_PERCENT: "90"
+      # RESOURCE_MEMORY_WARN_PERCENT: "90"
+      # RESOURCE_THROTTLE_WARN_PERCENT: "10"
+      # Seconds between repeats of the same resource alert.
+      # RESOURCE_ALERT_COOLDOWN: "3600"
+
+      # =====================================================================
+      # Notifications
+      # =====================================================================
+      # DISCORD_WEBHOOK_URL: "https://discord.com/api/webhooks/..."
+      # DISCORD_WEBHOOK_URL_FILE: "/run/secrets/discord-webhook"
+      # DISCORD_EVENTS: "ready,crash,update,backup,mods,maintenance"
+
+      # =====================================================================
+      # Logging
+      # =====================================================================
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+      # Optional rotating file sink, for `conand diagnostics export --include-logs`.
+      # LOG_FILE: "/conanexiles/.conand/conand.log"
+
+      # =====================================================================
+      # Timeouts and limits (seconds unless noted)
+      # =====================================================================
+      # How long the server may take to answer its query port on startup.
+      STARTUP_TIMEOUT: "${STARTUP_TIMEOUT:-600}"
+      # How long to wait for a clean save on stop before escalating.
+      SHUTDOWN_TIMEOUT: "${SHUTDOWN_TIMEOUT:-120}"
+      # How long SIGTERM gets before SIGKILL.
+      STOP_ESCALATION_TIMEOUT: "${STOP_ESCALATION_TIMEOUT:-20}"
+      # Seconds between A2S health probes.
+      HEALTH_INTERVAL: "${HEALTH_INTERVAL:-15}"
+      # Ceiling for one SteamCMD app update.
+      UPDATE_TIMEOUT: "${UPDATE_TIMEOUT:-3600}"
+      # Ceiling for one SteamCMD metadata call.
+      STEAM_TIMEOUT: "${STEAM_TIMEOUT:-180}"
+      # Retries for one SteamCMD operation (0-5).
+      STEAM_RETRIES: "${STEAM_RETRIES:-2}"
+      # Refuse to install or update below this much free space (GiB).
+      DISK_MIN_FREE_GB: "${DISK_MIN_FREE_GB:-10}"
+
+      # =====================================================================
+      # Advanced (rarely needed)
+      # =====================================================================
+      # Legacy `-userdir` mode for importing an existing Windows save layout.
+      # Commented: the default writes under the volume root.
+      # CONANEXILES_INSTANCENAME: "ConanSandbox"
+      # For a volume whose ownership is managed outside the container (NFS or a
+      # pre-chowned bind mount) skip the entrypoint's chown pass.
+      SKIP_OWNERSHIP_FIX: "${SKIP_OWNERSHIP_FIX:-false}"
+
+      # =====================================================================
+      # Crash recovery
+      # =====================================================================
+      # Keep the brake on for a supervised server: five crashes in thirty
+      # minutes stop automatic restarts so the container stays inspectable.
+      # The lockout survives a container restart; clear it with one command:
+      #     docker exec -it <container> conand crash-brake reset
+      CRASH_BRAKE_ENABLED: "${CRASH_BRAKE_ENABLED:-true}"
+      CRASH_BRAKE_MAX_CRASHES: "${CRASH_BRAKE_MAX_CRASHES:-5}"
+      CRASH_BRAKE_WINDOW_SECONDS: "${CRASH_BRAKE_WINDOW_SECONDS:-1800}"
+      # For unattended hosting you can accept endless retries with a bounded
+      # exponential backoff (at most 5 minutes between attempts) instead:
+      #   CRASH_BRAKE_ENABLED: "false"
+      # This never bypasses verification: a configuration, branch, integrity or
+      # permission failure still stops the runtime instead of retrying.
+
+      # =====================================================================
+      # Permissions
+      # =====================================================================
+      # The runtime remaps its user to this uid/gid before it starts.
+      PUID: "${PUID:-1000}"
+      PGID: "${PGID:-1000}"
+      # Keep Xvfb enabled unless you know the image runs without an X display.
+      XVFB_ENABLED: "${XVFB_ENABLED:-true}"
+
     ports:
+      # GAME_PORT and its pinger neighbour must both be published.
       - "${GAME_PORT:-7777}:${GAME_PORT:-7777}/udp"
       - "${PINGER_PORT:-7778}:${PINGER_PORT:-7778}/udp"
       - "${QUERY_PORT:-27015}:${QUERY_PORT:-27015}/udp"
-      # RCON stays private. Uncomment only with a strong RCON_PASSWORD and a
-      # firewall rule or SSH tunnel.
+      # RCON and metrics are private by default. Uncomment only with a strong
+      # RCON_PASSWORD and a firewall rule or SSH tunnel.
       # - "${RCON_PORT:-25575}:${RCON_PORT:-25575}/tcp"
+      # - "${METRICS_PORT:-9109}:${METRICS_PORT:-9109}/tcp"
+
     volumes:
       - legacy_data:/conanexiles
       - legacy_wine:/wine
       - legacy_backups:/backups
+
     logging:
       driver: json-file
       options:

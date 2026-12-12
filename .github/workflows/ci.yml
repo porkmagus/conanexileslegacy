@@ -32,7 +32,10 @@ jobs:
         run: python -m pip install --disable-pip-version-check ruff pyyaml
 
       - name: Ruff
-        run: ruff check src tests
+        run: ruff check src tests tools
+
+      - name: Compose settings contract
+        run: python3 tools/check_compose_settings.py
 
       - name: Python compiles
         run: python -m compileall -q src/cond

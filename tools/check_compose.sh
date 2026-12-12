@@ -51,6 +51,25 @@ expect_ok "docker-compose.yml (prebuilt)" docker compose config --quiet
 expect_ok "docker-compose.yml + build overlay" \
     docker compose -f docker-compose.yml -f docker-compose.build.yml config --quiet
 
+# ---- the canonical file is the whole contract -----------------------------
+# Every public setting is present (active or commented), presence-sensitive
+# settings stay commented, the password is required and no env_file is needed.
+if python3 tools/check_compose_settings.py >"$scratch/settings" 2>&1; then
+    ok "docker-compose.yml documents every supported setting"
+else
+    bad "docker-compose.yml does not document every supported setting"
+    sed 's/^/     /' "$scratch/settings" | tail -10
+fi
+
+# ...and it renders with no .env at all, which is the promise.
+if (cd "$root" && env -u ADMIN_PASSWORD ADMIN_PASSWORD=no-env-required-password \
+    docker compose --env-file /dev/null config --quiet >"$scratch/noenv" 2>&1); then
+    ok "docker-compose.yml renders without any .env file"
+else
+    bad "docker-compose.yml needs an .env file"
+    sed 's/^/     /' "$scratch/noenv" | tail -5
+fi
+
 # ---- Portainer files ------------------------------------------------------
 expect_ok "deploy/portainer/stack.yml (with password)" \
     env ADMIN_PASSWORD=compose-check-password docker compose -f deploy/portainer/stack.yml config --quiet
