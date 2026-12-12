@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import shutil
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -200,6 +201,28 @@ class ModSyncResult:
     warnings: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class PreparedMods:
+    """A downloaded and hashed candidate that has not been activated.
+
+    It exists so a check phase can do the expensive work once: the supervisor
+    activates it later from the same staged bytes instead of downloading and
+    hashing the pack a second time. It is only valid for the exact ordered ids
+    it was prepared from and the build it was prepared on.
+    """
+
+    staging: Path
+    ids: tuple[int, ...]
+    fingerprint: str
+    items: tuple[StagedItem, ...]
+    skipped: tuple[int, ...]
+    build: str | None = None
+    created_at: float = 0.0
+
+    def matches(self, selection: ModSelection, build: str | None) -> bool:
+        return tuple(selection.ids) == self.ids and build == self.build
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
@@ -295,11 +318,33 @@ def generation_id_for(files: tuple[ModFile, ...]) -> str:
 
 
 class ModManager:
-    def __init__(self, settings: Settings, paths: Paths, steam: SteamClient, log: Logger) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        paths: Paths,
+        steam: SteamClient,
+        log: Logger,
+        *,
+        download_lock: threading.Lock | None = None,
+    ) -> None:
         self.settings = settings
         self.paths = paths
         self.steam = steam
         self.log = log
+        # Shared with the daemon's update path: SteamCMD invocations share state
+        # and must never run concurrently, even from the background worker.
+        self._download_lock = download_lock
+
+    def download_only(self, ids: tuple[int, ...], staging: Path) -> None:
+        """Run one Workshop download under the shared SteamCMD lock."""
+        self._download(ids, staging)
+
+    def _download(self, ids: tuple[int, ...], staging: Path) -> None:
+        if self._download_lock is None:
+            self.steam.workshop_download(ids, staging)
+            return
+        with self._download_lock:
+            self.steam.workshop_download(ids, staging)
 
     # ---- public API ------------------------------------------------------
     def sync(self, selection: ModSelection) -> Generation | None:
@@ -373,6 +418,58 @@ class ModManager:
         """Identity of the mod set staged on disk, without materialising it."""
         staged, _skipped = self.scan_staging(ids, staging)
         return _generation_id(staged)
+
+    def prepare(
+        self,
+        selection: ModSelection,
+        staging: Path,
+        *,
+        build: str | None = None,
+    ) -> PreparedMods:
+        """Hash an already-downloaded candidate without activating it.
+
+        The caller downloads into ``staging`` (it owns the Steam command); this
+        applies exactly the same policy checks an activation would, so a
+        prepared candidate is what ``sync`` would have produced.
+        """
+        if not selection.managed or not selection.ids:
+            raise ModsError("no managed mod selection to prepare")
+        items, missing = self.scan_staging(selection.ids, staging)
+        self._apply_stage_policy(missing, items)
+        return PreparedMods(
+            staging=staging,
+            ids=selection.ids,
+            fingerprint=_generation_id(items),
+            items=items,
+            skipped=missing,
+            build=build,
+            created_at=time.time(),
+        )
+
+    def sync_prepared(self, selection: ModSelection, prepared: PreparedMods) -> ModSyncResult:
+        """Activate a candidate that was prepared earlier, without downloading again."""
+        if not selection.managed or tuple(selection.ids) != prepared.ids:
+            raise ModsError(
+                "the prepared mod set no longer matches the configured selection",
+                hint="it will be discarded and downloaded again",
+            )
+        if not prepared.staging.is_dir():
+            raise ModsError("the prepared staging directory is gone")
+        generation, plan = self._finish(selection, prepared.items, prepared.skipped, prepared.staging)
+        self._write_state(result="activated", generation=generation, plan=plan)
+        self.log.info(
+            "mods: prepared candidate activated",
+            generation=generation.generation_id,
+            paks=len(generation.files),
+            source=selection.source,
+        )
+        return ModSyncResult(
+            generation=generation,
+            plan=plan,
+            selection=selection,
+            skipped=prepared.skipped,
+            state="activated",
+        )
 
     def scan_staging(self, ids: tuple[int, ...], staging: Path) -> tuple[tuple[StagedItem, ...], tuple[int, ...]]:
         """Scan staged paks, returning ``(items, missing_ids)`` without raising."""
@@ -506,14 +603,21 @@ class ModManager:
         self.log.info("mods: downloading", count=len(ids))
         failure: SteamError | None = None
         try:
-            self.steam.workshop_download(ids, staging)
+            self._download(ids, staging)
         except SteamError as error:
             failure = error
         staged, missing = self.scan_staging(ids, staging)
+        # Preserve the original precedence: a real Steam failure wins unless the
+        # operator opted into running the usable subset.
+        if missing and failure is not None and not (self.settings.mod_skip_unavailable and staged):
+            raise failure
+        self._apply_stage_policy(missing, staged)
+        return staged, missing
+
+    def _apply_stage_policy(self, missing: tuple[int, ...], staged: tuple[StagedItem, ...]) -> None:
+        """Shared by the download path and a pre-downloaded candidate."""
         if missing:
             if not (self.settings.mod_skip_unavailable and staged):
-                if failure is not None:
-                    raise failure
                 raise ModsError(
                     "Workshop items did not produce any .pak files: " + ", ".join(map(str, missing)),
                     hint=(
@@ -530,7 +634,6 @@ class ModManager:
                 "no usable Workshop items were staged",
                 hint="refusing to clear the active set; fix the ids or set MOD_ALLOW_EMPTY=true",
             )
-        return staged, missing
 
     def _finish(
         self,

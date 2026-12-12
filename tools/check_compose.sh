@@ -60,6 +60,12 @@ expect_ok "deploy/portainer/stack.build.yml (with password)" \
     env ADMIN_PASSWORD=compose-check-password docker compose -f deploy/portainer/stack.build.yml config --quiet
 
 # ---- advanced examples ----------------------------------------------------
+for profile in dedicated shared constrained; do
+    expect_ok "examples/resource-profiles/$profile.yml" \
+        env ADMIN_PASSWORD=compose-check-password docker compose -f "examples/resource-profiles/$profile.yml" config --quiet
+    expect_fail "examples/resource-profiles/$profile.yml refuses to render without a password" \
+        env -u ADMIN_PASSWORD docker compose -f "examples/resource-profiles/$profile.yml" config --quiet
+done
 expect_ok "docs/development/acceptance/compose.yml" \
     env ADMIN_PASSWORD=compose-check-password docker compose -f docs/development/acceptance/compose.yml config --quiet
 expect_fail "acceptance compose refuses to render without a password" \

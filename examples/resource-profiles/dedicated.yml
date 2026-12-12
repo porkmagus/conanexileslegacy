@@ -1,0 +1,37 @@
+# Dedicated host: the server is the main tenant.
+#
+# No CPU quota — a quota throttles bursts (world load, saves) even when cores are
+# idle. Memory is capped so a runaway cannot take the host down, with a
+# reservation that tells the kernel what to keep resident.
+#
+#   ADMIN_PASSWORD=... docker compose -f examples/resource-profiles/dedicated.yml up -d
+name: conan-dedicated
+
+services:
+  conan:
+    image: ghcr.io/porkmagus/conanexileslegacy:latest
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 180s
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD before starting}"
+      SERVER_NAME: "Conan Exiles Legacy"
+      TZ: "${TZ:-UTC}"
+    ports:
+      - "7777:7777/udp"
+      - "7778:7778/udp"
+      - "27015:27015/udp"
+    volumes:
+      - dedicated_data:/conanexiles
+      - dedicated_wine:/wine
+      - dedicated_backups:/backups
+    mem_limit: 14g
+    mem_reservation: 10g
+
+volumes:
+  dedicated_data:
+  dedicated_wine:
+  dedicated_backups:

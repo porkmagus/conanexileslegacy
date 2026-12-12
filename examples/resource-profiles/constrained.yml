@@ -1,0 +1,41 @@
+# Constrained test host: a small VM or a laptop used for validation.
+#
+# Two cores and 6 GB is enough for a vanilla server with a couple of players;
+# it is not a capacity recommendation. Expect longer world loads and slower
+# backups, and keep the depot on local disk.
+#
+#   ADMIN_PASSWORD=... docker compose -f examples/resource-profiles/constrained.yml up -d
+name: conan-constrained
+
+services:
+  conan:
+    image: ghcr.io/porkmagus/conanexileslegacy:latest
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 180s
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD before starting}"
+      SERVER_NAME: "Conan Exiles Legacy (test)"
+      TZ: "${TZ:-UTC}"
+      MAX_PLAYERS: "8"
+      BACKUP_COMPRESSION_LEVEL: "6"
+    ports:
+      - "7777:7777/udp"
+      - "7778:7778/udp"
+      - "27015:27015/udp"
+    volumes:
+      - constrained_data:/conanexiles
+      - constrained_wine:/wine
+      - constrained_backups:/backups
+    cpus: 2.0
+    cpu_shares: 512
+    mem_limit: 6g
+    mem_reservation: 4g
+
+volumes:
+  constrained_data:
+  constrained_wine:
+  constrained_backups:

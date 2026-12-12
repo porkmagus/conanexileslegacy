@@ -42,6 +42,25 @@ def manager(paths: Paths, settings, log) -> BackupManager:
     return BackupManager(settings, paths, log)
 
 
+def test_compression_level_is_honored_and_restores(paths: Paths, make_settings, log):
+    make_db(paths.saved_dir / "game.db")
+    # Compressible rows make the level difference measurable without a big file.
+    connection = sqlite3.connect(paths.saved_dir / "game.db")
+    connection.execute("CREATE TABLE IF NOT EXISTS filler (value TEXT)")
+    connection.executemany("INSERT INTO filler VALUES (?)", [("x" * 4000,) for _ in range(200)])
+    connection.commit()
+    connection.close()
+
+    low = manager(paths, make_settings(backup_compression_level=1), log).create("manual")
+    high = manager(paths, make_settings(backup_compression_level=9), log).create("manual")
+    assert low is not None and high is not None
+    assert high.size <= low.size, "level 9 must not be larger than level 1"
+
+    verify = manager(paths, make_settings(), log)
+    verify.verify(low.path)
+    verify.verify(high.path)
+
+
 def test_no_world_database_means_no_backup(paths: Paths, make_settings, log):
     assert manager(paths, make_settings(), log).create() is None
     assert list(paths.backups.iterdir()) == []

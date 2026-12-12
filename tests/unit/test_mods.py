@@ -19,6 +19,51 @@ def manager(paths: Paths, steam: FakeSteam, settings, log) -> ModManager:
     return ModManager(settings, paths, steam, log)
 
 
+def test_prepare_hashes_a_staged_candidate_without_downloading(paths: Paths, fake_steam, make_settings, log) -> None:
+    staging = paths.staging_dir / "prepared-test"
+    pak = staging / "steamapps" / "workshop" / "content" / "440900" / "111" / "mod_111.pak"
+    pak.parent.mkdir(parents=True)
+    pak.write_bytes(b"pak-bytes")
+    mods = manager(paths, fake_steam, make_settings(), log)
+
+    prepared = mods.prepare(ModSelection(managed=True, ids=(111,)), staging, build="100")
+
+    assert fake_steam.workshop_calls == [], "preparing must not download"
+    assert prepared.ids == (111,)
+    assert prepared.build == "100"
+    assert [item.mod_id for item in prepared.items] == [111]
+    assert prepared.fingerprint
+
+
+def test_sync_prepared_activates_without_downloading(paths: Paths, fake_steam, make_settings, log) -> None:
+    staging = paths.staging_dir / "prepared-test"
+    pak = staging / "steamapps" / "workshop" / "content" / "440900" / "111" / "mod_111.pak"
+    pak.parent.mkdir(parents=True)
+    pak.write_bytes(b"pak-bytes")
+    mods = manager(paths, fake_steam, make_settings(), log)
+    selection = ModSelection(managed=True, ids=(111,))
+    prepared = mods.prepare(selection, staging, build="100")
+
+    result = mods.sync_prepared(selection, prepared)
+
+    assert fake_steam.workshop_calls == [], "activation must reuse the prepared bytes"
+    assert result.generation is not None
+    assert result.generation.generation_id == prepared.fingerprint
+    assert paths.modlist.read_text(encoding="utf-8").strip().startswith("Z:")
+
+
+def test_sync_prepared_rejects_a_changed_selection(paths: Paths, fake_steam, make_settings, log) -> None:
+    staging = paths.staging_dir / "prepared-test"
+    item = staging / "steamapps" / "workshop" / "content" / "440900" / "111"
+    item.mkdir(parents=True)
+    (item / "mod_111.pak").write_bytes(b"pak-bytes")
+    mods = manager(paths, fake_steam, make_settings(), log)
+    prepared = mods.prepare(ModSelection(managed=True, ids=(111,)), staging)
+
+    with pytest.raises(ModsError, match="no longer matches"):
+        mods.sync_prepared(ModSelection(managed=True, ids=(222,)), prepared)
+
+
 def test_unset_mod_ids_preserves_the_existing_modlist(paths: Paths, fake_steam, make_settings, log):
     paths.mods_dir.mkdir(parents=True, exist_ok=True)
     paths.modlist.write_text("Z:/conanexiles/ConanSandbox/Mods/Manual.pak\n", encoding="utf-8")

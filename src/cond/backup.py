@@ -228,10 +228,14 @@ class BackupManager:
     def _write_archive(self, payload: Path, target: Path) -> None:
         import gzip
 
+        # Level is configurable because compression is the backup's CPU hotspot.
+        # The default stays 9: the format, checksums and restore path are
+        # unchanged, and a lower level is an explicit operator tradeoff.
+        level = getattr(self.settings, "backup_compression_level", 9)
         raw = open(target, "wb")  # noqa: SIM115 - closed in the finally below
         try:
             with (
-                gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as compressed,
+                gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, compresslevel=level) as compressed,
                 tarfile.open(fileobj=compressed, mode="w") as archive,
             ):
                 for path in sorted(payload.rglob("*")):

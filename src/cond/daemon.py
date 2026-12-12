@@ -36,6 +36,7 @@ import errno
 import hashlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import threading
@@ -71,6 +72,7 @@ from .errors import (
 )
 from .events import Event, NotificationService, NotifyConfig
 from .fsutil import file_lock, free_gb
+from .jobs import BACKUP, MODS_CHECK, STEAM_CHECK, BackgroundWorker, JobResult
 from .log import Logger
 from .maintenance import (
     PLAN_COUNTING,
@@ -88,7 +90,7 @@ from .maintenance import (
     next_threshold,
 )
 from .metrics import MetricsService, ResourceEvent
-from .mods import Generation, ModManager, ModPlan, read_mods_state, record_mods_failure
+from .mods import Generation, ModManager, ModPlan, PreparedMods, read_mods_state, record_mods_failure
 from .paths import Paths
 from .rcon import broadcast as rcon_broadcast
 from .remote import S3Store
@@ -99,6 +101,13 @@ from .workshop import CollectionCache, ResolutionPolicy, ResolvedCollection, Wor
 
 STATE_VERSION = 2
 TICK_SECONDS = 2.0
+# A scheduled backup may delay maintenance, but not indefinitely: the plan keeps
+# its deadline, and after this grace the lifecycle proceeds and lets the backup
+# lock serialise the two writers.
+BACKUP_MAINTENANCE_GRACE = 180.0
+# A prepared mod candidate is only useful for a short while; after this it is
+# discarded and the normal download path runs.
+PREPARED_MODS_MAX_AGE = 6 * 3600
 HEALTH_INTERVAL = 15.0
 STATE_WRITE_INTERVAL = 5.0
 SAVE_MARKERS = ("SaveWorld", "World saved", "Saving world", "Saving game", "SaveGame", "Saved the world")
@@ -123,6 +132,16 @@ class State(StrEnum):
     STOPPING = "stopping"
     STOPPED = "stopped"
     FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class ModCheckResult:
+    """What one background mod check found. The supervisor decides what to do."""
+
+    source: str
+    changed: bool
+    prepared: PreparedMods | None = None
+    signature: Any = None
 
 
 @dataclass
@@ -161,6 +180,10 @@ class RuntimeState:
     last_backup_bytes: int | None = None
     last_backup_duration: float | None = None
     remote: dict[str, Any] | None = None
+    # Additive performance fields: how late the supervision loop ran, and what
+    # the background worker is doing. They are observations, not controls.
+    loop_lag: float | None = None
+    worker: dict[str, Any] | None = None
     version_string: str = __version__
 
     def as_dict(self) -> dict[str, Any]:
@@ -245,9 +268,12 @@ class Daemon:
         self.settings = settings
         self.paths = paths
         self.log = log
+        # Shared with ModManager: SteamCMD calls (metadata, Workshop, install)
+        # share state, so a background check can never overlap an update.
+        self._steam_lock = threading.Lock()
         self.timing = timing or Timing()
         self.steam = steam or SteamClient(settings, paths, log)
-        self.mod_manager = ModManager(settings, paths, self.steam, log)
+        self.mod_manager = ModManager(settings, paths, self.steam, log, download_lock=self._steam_lock)
         self.backups = BackupManager(settings, paths, log)
         self.querier = querier
         self.run_forever = run_forever
@@ -296,6 +322,12 @@ class Daemon:
         self.last_mod_plan: ModPlan | None = None
         self.last_collection: ResolvedCollection | None = None
         self._state_lock = threading.RLock()
+        # One background job at a time, for work that must not block health,
+        # crash handling or shutdown. Lifecycle changes stay on this thread.
+        self.worker = BackgroundWorker(log)
+        self.prepared_mods: PreparedMods | None = None
+        self._last_loop_mono = 0.0
+        self._backup_deferred_since: float | None = None
         self.brake = CrashBrake(
             paths.crash_state,
             log,
@@ -452,23 +484,26 @@ class Daemon:
             self._write_state()
 
     def _write_state(self, force: bool = False) -> None:
-        now = self.timing.now_delay()
-        if not force and now < self.next_state_write:
-            return
-        self.next_state_write = now + STATE_WRITE_INTERVAL
-        self.state.updated_at = self.timing.wall()
-        self.state.pid = os.getpid()
-        self.state.child_pid = self.child.pid() if self.child else None
-        if self.notification is not None:
-            self.state.notify = self.notification.status()
-        target = self.paths.state_file
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            temporary = target.with_suffix(".json.tmp")
-            temporary.write_text(json.dumps(self.state.as_dict(), indent=2) + "\n", encoding="utf-8")
-            os.replace(temporary, target)
-        except OSError as error:  # pragma: no cover - state file is best effort
-            self.log.debug("cannot write state file", error=str(error))
+        # The background worker publishes fields too; one writer at a time keeps
+        # the temporary state file from being replaced underneath another write.
+        with self._state_lock:
+            now = self.timing.now_delay()
+            if not force and now < self.next_state_write:
+                return
+            self.next_state_write = now + STATE_WRITE_INTERVAL
+            self.state.updated_at = self.timing.wall()
+            self.state.pid = os.getpid()
+            self.state.child_pid = self.child.pid() if self.child else None
+            if self.notification is not None:
+                self.state.notify = self.notification.status()
+            target = self.paths.state_file
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                temporary = target.with_suffix(".json.tmp")
+                temporary.write_text(json.dumps(self.state.as_dict(), indent=2) + "\n", encoding="utf-8")
+                os.replace(temporary, target)
+            except OSError as error:  # pragma: no cover - state file is best effort
+                self.log.debug("cannot write state file", error=str(error))
 
     # ------------------------------------------------------------------
     # entry points
@@ -496,7 +531,11 @@ class Daemon:
                 self._start_notifications()
                 self._init_schedule()
                 self._start_observability()
-                return self._run_locked()
+                self.worker.start()
+                try:
+                    return self._run_locked()
+                finally:
+                    self.worker.stop(timeout=5.0)
         except TimeoutError:
             self.log.error(
                 "another instance already owns this volume",
@@ -1006,6 +1045,23 @@ class Daemon:
         plan = self.plan
         if plan is None:  # pragma: no cover - only called with a plan
             return
+        # Never start a backup and a lifecycle stop at the same time: the two
+        # writers would contend for the same lock and the same disk. Wait for the
+        # worker briefly, then let the backup lock serialise the rest.
+        if self.worker.current == BACKUP:
+            if self._backup_deferred_since is None:
+                self._backup_deferred_since = now_wall
+                self.log.info(
+                    "maintenance waiting for the running scheduled backup",
+                    job=self.worker.current,
+                )
+            if now_wall - self._backup_deferred_since < BACKUP_MAINTENANCE_GRACE:
+                return
+            self.log.warn(
+                "scheduled backup is still running; proceeding and letting the backup lock serialise",
+                job=self.worker.current,
+            )
+        self._backup_deferred_since = None
         plan.mark_executing(now_wall)
         self._publish(maintenance=plan.as_dict(now_wall))
         reasons = list(plan.reasons)
@@ -1232,7 +1288,8 @@ class Daemon:
         self.log.warn("interrupted update detected", phase=phase, expected=expected)
         if expected and self.steam.installed_build() == expected:
             try:
-                self.steam.verify_installation(expected)
+                with self._steam_lock:
+                    self.steam.verify_installation(expected)
             except VerificationError as error:
                 self.log.error("interrupted update cannot be verified", error=error.message)
                 self._enter(State.DEGRADED, "interrupted update: verification failed")
@@ -1285,7 +1342,8 @@ class Daemon:
 
     def _resolve_available_build(self, *, required: bool) -> str | None:
         try:
-            info = self.steam.app_info()
+            with self._steam_lock:
+                info = self.steam.app_info()
         except SteamError as error:
             if required:
                 raise
@@ -1321,9 +1379,11 @@ class Daemon:
                     self.log.warn("pre-update backup failed; continuing with the update", reason=error.message)
 
             self._write_journal("installing", expected=expected, prior=prior)
-            self.steam.install_or_update(expected)
-            self._write_journal("verifying", expected=expected, prior=prior)
-            self.steam.verify_installation(expected)
+            # A background metadata or Workshop check must not overlap SteamCMD.
+            with self._steam_lock:
+                self.steam.install_or_update(expected)
+                self._write_journal("verifying", expected=expected, prior=prior)
+                self.steam.verify_installation(expected)
             self._mark_verified(expected)
             self._clear_journal()
             self._publish(build=expected, available_build=expected)
@@ -1394,6 +1454,29 @@ class Daemon:
             return None
         if selection.source == "collection":
             return self._prepare_collection(selection)
+        prepared = self.prepared_mods
+        if prepared is not None:
+            self.prepared_mods = None
+            build = self.steam.installed_build()
+            reason = self._prepared_rejection(prepared, selection, build)
+            if reason is None:
+                self._enter(State.PREPARING_MODS, f"{len(selection.ids)} workshop item(s) (prepared)")
+                try:
+                    result = self.mod_manager.sync_prepared(selection, prepared)
+                except (ModsError, SteamError) as error:
+                    self.log.warn(
+                        "prepared mod candidate could not be activated; downloading again",
+                        reason=error.message,
+                    )
+                else:
+                    shutil.rmtree(prepared.staging, ignore_errors=True)
+                    self._mods_applied(result)
+                    return result.generation
+                finally:
+                    shutil.rmtree(prepared.staging, ignore_errors=True)
+            else:
+                self.log.info("mods: discarding the prepared candidate", reason=reason)
+                shutil.rmtree(prepared.staging, ignore_errors=True)
         self._enter(State.PREPARING_MODS, f"{len(selection.ids)} workshop item(s)")
         try:
             result = self.mod_manager.sync_with_plan(selection)
@@ -1403,6 +1486,17 @@ class Daemon:
             raise ModsError(error.message, hint=error.hint) from error
         self._mods_applied(result)
         return result.generation
+
+    def _prepared_rejection(self, prepared: PreparedMods, selection: ModSelection, build: str | None) -> str | None:
+        """Why a retained candidate cannot be used, or ``None`` when it can."""
+        if not prepared.matches(selection, build):
+            return "the selection or game build changed"
+        if not prepared.staging.is_dir():
+            return "the staging directory is gone"
+        age = time.time() - prepared.created_at
+        if prepared.created_at <= 0 or age > PREPARED_MODS_MAX_AGE:
+            return f"the candidate is {int(age)}s old"
+        return None
 
     def resolve_collection_selection(self) -> tuple[ModSelection, ResolvedCollection]:
         """Resolve ``MOD_COLLECTION_ID`` into an ordered managed selection.
@@ -1740,12 +1834,17 @@ class Daemon:
         assert self.child is not None
         self._enter(State.STARTING, "waiting for the server to answer its query port")
         while not self.stop_requested:
+            loop_started = time.monotonic()
             now = self.timing.now_delay()
+            # Apply finished background work first, so a result is never stale by
+            # more than one tick.
+            self._process_jobs()
 
             if self.child is None:
                 # Automatic restarts were stopped after a crash loop. The
                 # container stays up so the operator can read the log and act.
                 self._write_state()
+                self._record_loop_lag(loop_started)
                 self.timing.sleep(self.tick_seconds)
                 continue
 
@@ -1759,26 +1858,21 @@ class Daemon:
                     break
                 if not self._handle_crash(exited):
                     self.child = None
+                self._record_loop_lag(loop_started)
                 continue
 
             if now >= self.next_health:
                 self._health_check()
                 self.next_health = now + self.health_interval
 
-            if self.settings.auto_update and now >= self.next_update_check:
-                self.next_update_check = now + self.settings.update_interval
-                self._timer_update()
-
-            if self.settings.mods_check_interval and self.settings.mods.managed and now >= self.next_mod_check:
-                self.next_mod_check = now + self.settings.mods_check_interval
-                self._timer_mod_check()
-
-            if self.settings.backup_enabled and now >= self.next_backup:
-                self.next_backup = now + self.settings.backup_interval
-                self._timer_backup()
+            self._maybe_start_update_check(now)
+            self._maybe_start_mod_check(now)
+            self._maybe_start_backup(now)
 
             self._maintenance_tick()
+            self._publish(worker=self.worker.stats())
             self._write_state()
+            self._record_loop_lag(loop_started)
             self.timing.sleep(self.tick_seconds)
 
         self._enter(State.STOPPING, "shutdown requested")
@@ -1894,170 +1988,260 @@ class Daemon:
             )
 
     def _timer_update(self) -> None:
-        try:
-            installed = self.steam.installed_build()
-            available = self._resolve_available_build(required=False)
-            if available is not None and installed is not None and int(available) > int(installed):
-                self.log.info("update available", installed=installed, available=available)
-                self._notify(
-                    "game-update-detected",
-                    "update",
-                    "Game update available",
-                    f"Legacy build {available} is available (installed {installed}).",
-                    fields=self._common_fields(Installed=installed, Available=available),
-                    dedupe_key=f"update:{available}",
-                )
-                self._request_maintenance(
-                    [REASON_GAME_UPDATE],
-                    due_at=self.timing.wall(),
-                    policy=POLICY_IMMEDIATE,
-                )
-                return
-            if self.settings.mods_update_check and self.settings.mods.managed and self._mods_changed():
-                self.log.info("workshop content changed; planning a restart")
-                self._notify(
-                    "mod-update-detected",
-                    "mods",
-                    "Workshop content changed",
-                    "The staged Workshop content no longer matches the active generation.",
-                    fields=self._common_fields(),
-                    dedupe_key="mods-content-changed",
-                )
-                self._request_maintenance(
-                    [REASON_MODS],
-                    due_at=self.timing.wall(),
-                    policy=POLICY_IMMEDIATE,
-                )
-                return
-            if not (self.child and self.child.alive()) and self._can_launch_existing():
-                self.log.warn("server is stopped but the install is verified; relaunching")
-                self._launch()
-        except (SteamError, ModsError, UpdateError, VerificationError, ProcessError) as error:
-            self.log.warn("scheduled update check failed", reason=error.message)
-            self._publish(health_error=error.message)
-            if not (self.child and self.child.alive()) and self._can_launch_existing():
-                self.log.warn("resuming the verified install after the failed update")
-                self._launch()
+        """Schedule the Steam build check. The check itself runs on the worker."""
+        self._maybe_start_update_check(self.timing.now_delay(), force=True)
 
     def _timer_mod_check(self) -> None:
-        """Optional independent Workshop poll.
+        """Schedule the Workshop poll. The poll itself runs on the worker."""
+        self._maybe_start_mod_check(self.timing.now_delay(), force=True)
 
-        A collection can be compared by metadata first: two small API calls
-        instead of re-downloading every pak. The metadata is only a filter — an
-        actual activation still stages and hashes the content. Manual lists have
-        no metadata source, so they fall back to the content check.
+    def _mods_changed(self) -> bool:
+        """Synchronous content check, for callers that cannot use the worker."""
+        try:
+            result = self._mods_check_job()
+        except (SteamError, ModsError):
+            return False
+        if result.prepared is not None:
+            shutil.rmtree(result.prepared.staging, ignore_errors=True)
+        return result.changed
+
+    def _timer_backup(self) -> None:
+        """Schedule a backup. The snapshot and compression run on the worker."""
+        self._maybe_start_backup(self.timing.now_delay(), force=True)
+
+    # ------------------------------------------------------------------
+    # background jobs: scheduling, execution, application
+    # ------------------------------------------------------------------
+    def _steam_app_info(self) -> Any:
+        """Worker job: one read-only Steam metadata call.
+
+        SteamCMD invocations share state, so this is serialised with the update
+        path through ``_steam_lock``.
+        """
+        with self._steam_lock:
+            return self.steam.app_info()
+
+    def _mods_check_job(self) -> ModCheckResult:
+        """Worker job: detect a change and, for a manual list, prepare a candidate.
+
+        The candidate is downloaded and hashed once. When it differs from the
+        active generation it is retained, so maintenance activates those bytes
+        instead of downloading and hashing the same pack again.
         """
         selection = self.settings.mods
         if not selection.managed:
-            return
+            return ModCheckResult("manual", False)
+        if selection.source == "collection" and selection.collection_id is not None:
+            resolved = self.workshop.resolve_collection(selection.collection_id)
+            cached = CollectionCache(self.paths.collection_cache).load(selection.collection_id)
+            changed = cached is None or cached.signature() != resolved.signature()
+            return ModCheckResult("collection", changed, signature=resolved.signature())
+        if not selection.ids:
+            return ModCheckResult("manual", False)
+        active = self.mod_manager.active_generation()
+        if active is None:
+            return ModCheckResult("manual", False)
+        staging = self.paths.staging_dir / f"prepared-{int(self.timing.wall())}-{os.getpid()}"
+        shutil.rmtree(staging, ignore_errors=True)
         try:
-            if selection.source == "collection" and selection.collection_id is not None:
-                resolved = self.workshop.resolve_collection(selection.collection_id)
-                cached = CollectionCache(self.paths.collection_cache).load(selection.collection_id)
-                if cached is not None and cached.signature() == resolved.signature():
-                    self.log.info(
-                        "mods: collection metadata unchanged",
-                        collection=selection.collection_id,
-                        items=len(resolved.items),
-                    )
-                    return
-                self.log.info(
-                    "mods: collection metadata changed",
-                    collection=selection.collection_id,
-                    items=len(resolved.items),
-                )
-                self._notify(
-                    "mod-update-detected",
-                    "mods",
-                    "Workshop collection changed",
-                    f"Collection {selection.collection_id} changed on Steam; planning a mod update.",
-                    fields=self._common_fields(Collection=str(selection.collection_id)),
-                    dedupe_key=(
-                        f"collection-changed:{selection.collection_id}:"
-                        + hashlib.sha1(repr(resolved.signature()).encode()).hexdigest()[:10]
-                    ),
-                )
-                self._request_maintenance(
-                    [REASON_MODS],
-                    due_at=self.timing.wall(),
-                    policy=POLICY_IMMEDIATE,
-                )
-                return
-            if self._mods_changed():
-                self._notify(
-                    "mod-update-detected",
-                    "mods",
-                    "Workshop content changed",
-                    "The staged Workshop content no longer matches the active generation.",
-                    fields=self._common_fields(),
-                    dedupe_key="mods-content-changed",
-                )
-                self._request_maintenance(
-                    [REASON_MODS],
-                    due_at=self.timing.wall(),
-                    policy=POLICY_IMMEDIATE,
-                )
-        except (SteamError, ModsError, WorkshopError) as error:
-            self.log.warn("mod check failed", reason=error.message)
-            self._publish(health_error=error.message)
+            self.mod_manager.download_only(selection.ids, staging)
+            prepared = self.mod_manager.prepare(selection, staging, build=self.steam.installed_build())
+        except (SteamError, ModsError):
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        if prepared.fingerprint == active.generation_id:
+            shutil.rmtree(staging, ignore_errors=True)
+            return ModCheckResult("manual", False)
+        return ModCheckResult("manual", True, prepared=prepared)
+
+    def _maybe_start_update_check(self, now: float, *, force: bool = False) -> bool:
+        if not force and (not self.settings.auto_update or now < self.next_update_check):
+            return False
+        if not self.worker.submit(STEAM_CHECK, self._steam_app_info):
+            return False
+        self.next_update_check = now + self.settings.update_interval
+        return True
+
+    def _maybe_start_mod_check(self, now: float, *, force: bool = False) -> bool:
+        selection = self.settings.mods
+        if not selection.managed:
+            return False
+        interval = self.settings.mods_check_interval
+        if not interval:
+            # Preserve the pre-worker contract: MOD_UPDATE_CHECK polls a manual
+            # list on the update cadence; collections need an explicit interval.
+            if not (self.settings.mods_update_check and selection.source == "manual"):
+                return False
+            interval = self.settings.update_interval
+        if self.prepared_mods is not None:
+            return False
+        if not force and now < self.next_mod_check:
+            return False
+        if not self.worker.submit(MODS_CHECK, self._mods_check_job):
+            return False
+        self.next_mod_check = now + interval
+        return True
+
+    def _maybe_start_backup(self, now: float, *, force: bool = False) -> bool:
+        if not self.settings.backup_enabled:
+            return False
+        if not force and now < self.next_backup:
+            return False
+        if self.state.state not in (State.READY, State.STARTING, State.DEGRADED):
+            self.log.debug("backup deferred; server is not in a running state", state=self.state.state)
+            return False
+        if not self.worker.submit(BACKUP, lambda: self._create_backup("scheduled")):
+            return False
+        self.next_backup = now + self.settings.backup_interval
+        return True
+
+    def _process_jobs(self) -> None:
+        for result in self.worker.poll():
+            if result.kind == STEAM_CHECK:
+                self._apply_steam_check(result)
+            elif result.kind == MODS_CHECK:
+                self._apply_mod_check(result)
+            elif result.kind == BACKUP:
+                self._apply_backup(result)
+            self._publish(worker=self.worker.stats())
+
+    def _resume_if_stopped(self, why: str) -> None:
+        if self.child is not None and self.child.alive():
+            return
+        if not self._can_launch_existing():
+            return
+        self.log.warn("resuming the verified install after the update check", why=why)
+        try:
+            self._launch()
+        except ProcessError as error:
+            self.log.error("could not relaunch after the update check", reason=error.message)
+
+    def _apply_steam_check(self, result: JobResult) -> None:
+        if not result.ok:
+            self.log.warn("scheduled update check failed", reason=result.error or "unknown")
+            self._publish(health_error=result.error or "update check failed")
+            self._resume_if_stopped("a failed update check")
+            return
+        info = result.value
+        installed = self.steam.installed_build()
+        available = getattr(info, "available_build", None)
+        self._publish(available_build=available)
+        if available is not None and installed is not None and int(available) > int(installed):
+            self.log.info("update available", installed=installed, available=available)
+            self._notify(
+                "game-update-detected",
+                "update",
+                "Game update available",
+                f"Legacy build {available} is available (installed {installed}).",
+                fields=self._common_fields(Installed=installed, Available=available),
+                dedupe_key=f"update:{available}",
+            )
+            self._request_maintenance(
+                [REASON_GAME_UPDATE],
+                due_at=self.timing.wall(),
+                policy=POLICY_IMMEDIATE,
+            )
+            return
+        self._resume_if_stopped("the update check")
+
+    def _apply_mod_check(self, result: JobResult) -> None:
+        if not result.ok:
+            self.log.warn("mod check failed", reason=result.error or "unknown")
+            self._publish(health_error=result.error or "mod check failed")
             self._notify(
                 "mod-update-failed",
                 "mods",
                 "Workshop check failed",
-                error.message,
+                result.error or "unknown",
                 severity="warning",
                 fields=self._common_fields(),
                 dedupe_key="mod-check-failed",
             )
-
-    def _mods_changed(self) -> bool:
-        if not self.settings.mods.managed or self.settings.mods.source != "manual":
-            return False
-        if not self.settings.mods.ids:
-            return False
-        before = self.mod_manager.active_generation()
-        if before is None:
-            return False
-        staging = self.paths.staging_dir / f"check-{int(self.timing.wall())}"
-        try:
-            self.steam.workshop_download(self.settings.mods.ids, staging)
-            candidate = self.mod_manager.fingerprint(self.settings.mods.ids, staging)
-            return candidate != before.generation_id
-        except (SteamError, ModsError) as error:
-            self.log.warn("workshop change check failed", reason=error.message)
-            return False
-        finally:
-            import shutil
-
-            shutil.rmtree(staging, ignore_errors=True)
-
-    def _timer_backup(self) -> None:
-        if self.state.state not in (State.READY, State.STARTING, State.DEGRADED):
-            self.log.debug("backup deferred; server is not in a running state", state=self.state.state)
             return
-        try:
-            info = self._create_backup("scheduled")
-        except BackupError as error:
-            self.log.error("scheduled backup failed", reason=error.message)
+        check: ModCheckResult = result.value
+        if not check.changed:
+            if check.source == "collection":
+                self.log.info(
+                    "mods: collection metadata unchanged",
+                    collection=self.settings.mods.collection_id,
+                )
+            return
+        if check.source == "collection":
+            digest = hashlib.sha1(repr(check.signature).encode()).hexdigest()[:10]
+            self.log.info(
+                "mods: collection metadata changed",
+                collection=self.settings.mods.collection_id,
+            )
+            self._notify(
+                "mod-update-detected",
+                "mods",
+                "Workshop collection changed",
+                f"Collection {self.settings.mods.collection_id} changed on Steam; planning a mod update.",
+                fields=self._common_fields(Collection=str(self.settings.mods.collection_id)),
+                dedupe_key=f"collection-changed:{self.settings.mods.collection_id}:{digest}",
+            )
+            self._request_maintenance(
+                [REASON_MODS],
+                due_at=self.timing.wall(),
+                policy=POLICY_IMMEDIATE,
+            )
+            return
+        if check.prepared is not None:
+            self._discard_prepared()
+            self.prepared_mods = check.prepared
+            self.log.info(
+                "mods: prepared candidate retained for activation",
+                paks=len(check.prepared.items),
+                fingerprint=check.prepared.fingerprint,
+            )
+        self._notify(
+            "mod-update-detected",
+            "mods",
+            "Workshop content changed",
+            "The staged Workshop content no longer matches the active generation.",
+            fields=self._common_fields(),
+            dedupe_key="mods-content-changed",
+        )
+        self._request_maintenance(
+            [REASON_MODS],
+            due_at=self.timing.wall(),
+            policy=POLICY_IMMEDIATE,
+        )
+
+    def _apply_backup(self, result: JobResult) -> None:
+        if not result.ok:
+            self.log.error("scheduled backup failed", reason=result.error or "unknown")
             self._notify(
                 "backup-failed",
                 "backup",
                 "Scheduled backup failed",
-                error.message,
+                result.error or "unknown",
                 severity="error",
                 fields=self._common_fields(),
-                dedupe_key=f"backup-failed:{error.message[:60]}",
+                dedupe_key=f"backup-failed:{(result.error or 'unknown')[:60]}",
             )
             return
-        if info is not None:
-            self._notify(
-                "backup-created",
-                "backup",
-                "Backup created",
-                f"Scheduled backup {info.path.name} written.",
-                fields=self._common_fields(Size=f"{info.size} bytes", Files=str(info.files)),
-                dedupe_key=f"backup:{info.sha256[:12]}",
-            )
+        info = result.value
+        if info is None:
+            return
+        self._notify(
+            "backup-created",
+            "backup",
+            "Backup created",
+            f"Scheduled backup {info.path.name} written.",
+            fields=self._common_fields(Size=f"{info.size} bytes", Files=str(info.files)),
+            dedupe_key=f"backup:{info.sha256[:12]}",
+        )
+
+    def _discard_prepared(self) -> None:
+        prepared = self.prepared_mods
+        self.prepared_mods = None
+        if prepared is not None:
+            shutil.rmtree(prepared.staging, ignore_errors=True)
+
+    def _record_loop_lag(self, started_mono: float) -> None:
+        """Publish how long one supervision iteration took, excluding sleep."""
+        self._publish(loop_lag=round(time.monotonic() - started_mono, 3))
 
     # ------------------------------------------------------------------
     # shutdown
@@ -2070,10 +2254,20 @@ class Daemon:
             self._enter(State.STOPPING, self.stop_signal or "shutdown")
         clean = self._stop_game("container stop")
         if self.settings.backup_enabled and self.backups.has_world():
-            try:
-                self._create_backup("shutdown")
-            except BackupError as error:
-                self.log.warn("shutdown backup failed", reason=error.message)
+            # A scheduled backup may still be writing. Wait briefly; if it is
+            # still going, it *is* a recent backup, so skip the extra one rather
+            # than hold the shutdown open on the backup lock.
+            wait = min(60.0, float(self.settings.shutdown_timeout))
+            if self.worker.current == BACKUP and not self.worker.wait_idle(wait):
+                self.log.warn(
+                    "a scheduled backup is still running; skipping the shutdown backup to keep the stop bounded",
+                    job=self.worker.current,
+                )
+            else:
+                try:
+                    self._create_backup("shutdown")
+                except BackupError as error:
+                    self.log.warn("shutdown backup failed", reason=error.message)
         self._enter(State.STOPPED, "clean save confirmed" if clean else "save not confirmed")
         self.log.info("runtime stopped", clean_save=clean)
         self._notify(
@@ -2092,6 +2286,10 @@ class Daemon:
         return 0
 
     def _cleanup(self) -> None:
+        # Stop accepting background work first; a running job is bounded by its
+        # own timeout (SteamCMD, backup) and is never killed from here.
+        self.worker.stop(timeout=1.0)
+        self._discard_prepared()
         if self.child is not None and self.child.alive():
             self.child.signal_group(signal.SIGKILL)
         if self.xvfb is not None and self.xvfb.poll() is None:

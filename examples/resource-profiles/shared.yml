@@ -1,0 +1,39 @@
+# Shared host: other containers need room too.
+#
+# A CPU quota bounds the worst case and protects the neighbours, at the cost of
+# throttling this server during saves and world load. Shares (relative weight)
+# are set as well so the scheduler still favours the game when the host is busy.
+#
+#   ADMIN_PASSWORD=... docker compose -f examples/resource-profiles/shared.yml up -d
+name: conan-shared
+
+services:
+  conan:
+    image: ghcr.io/porkmagus/conanexileslegacy:latest
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 180s
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD before starting}"
+      SERVER_NAME: "Conan Exiles Legacy"
+      TZ: "${TZ:-UTC}"
+    ports:
+      - "7777:7777/udp"
+      - "7778:7778/udp"
+      - "27015:27015/udp"
+    volumes:
+      - shared_data:/conanexiles
+      - shared_wine:/wine
+      - shared_backups:/backups
+    cpus: 4.0
+    cpu_shares: 1024
+    mem_limit: 10g
+    mem_reservation: 6g
+
+volumes:
+  shared_data:
+  shared_wine:
+  shared_backups:

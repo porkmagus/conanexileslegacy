@@ -182,6 +182,7 @@ class Settings:
     backup_enabled: bool = True
     backup_interval: int = 21600
     backup_retention: int = 7
+    backup_compression_level: int = 9
     restart_schedule: tuple[clock_time, ...] = ()
     restart_days: tuple[int, ...] = ()
     maintenance_warn_minutes: tuple[int, ...] = (15, 5, 1)
@@ -734,6 +735,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     settings.backup_enabled = reader.flag("BACKUP_ENABLED", True)
     settings.backup_interval = reader.integer("BACKUP_INTERVAL", 21600, 300, 86400 * 30)
     settings.backup_retention = reader.integer("BACKUP_RETENTION", 7, 1, 365)
+    settings.backup_compression_level = reader.integer("BACKUP_COMPRESSION_LEVEL", 9, 1, 9)
 
     profile_value = env.get("SERVER_PROFILE")
     if profile_value is not None:

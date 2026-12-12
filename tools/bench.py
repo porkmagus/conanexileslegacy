@@ -56,24 +56,36 @@ def _paths(base: Path, name: str) -> Paths:
     return paths
 
 
-def _world(paths: Paths, size_mb: int) -> Path:
+def _world(paths: Paths, size_mb: int, *, entropy: str = "compressible") -> Path:
+    """Create a synthetic world.
+
+    ``compressible`` repeats one blob (the original fixture); ``mixed`` mixes
+    random and repetitive pages so gzip levels behave more like a real database
+    instead of compressing everything to nothing.
+    """
     paths.saved_dir.mkdir(parents=True, exist_ok=True)
     database = paths.saved_dir / "game.db"
     connection = sqlite3.connect(database)
     try:
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("CREATE TABLE IF NOT EXISTS blob (id INTEGER PRIMARY KEY, payload BLOB)")
-        row = b"x" * (1024 * 1024)
-        for _index in range(size_mb):
-            connection.execute("INSERT INTO blob (payload) VALUES (?)", (row,))
+        repetitive = b"x" * (1024 * 1024)
+        for index in range(size_mb):
+            payload = os.urandom(1024 * 1024) if entropy == "mixed" and index % 2 else repetitive
+            connection.execute("INSERT INTO blob (payload) VALUES (?)", (payload,))
         connection.commit()
     finally:
         connection.close()
     return database
 
 
-def _settings() -> Settings:
-    return Settings(admin_password="bench-password-1", backup_enabled=False, backup_retention=50)
+def _settings(level: int = 9) -> Settings:
+    return Settings(
+        admin_password="bench-password-1",
+        backup_enabled=False,
+        backup_retention=50,
+        backup_compression_level=level,
+    )
 
 
 def stats(samples: list[float]) -> dict[str, float | int | None]:
@@ -87,10 +99,10 @@ def stats(samples: list[float]) -> dict[str, float | int | None]:
     }
 
 
-def phase_backup(base: Path, *, trials: int, size_mb: int) -> dict[str, object]:
+def phase_backup(base: Path, *, trials: int, size_mb: int, level: int = 9, entropy: str = "compressible") -> dict[str, object]:
     paths = _paths(base, "backup-source")
-    _world(paths, size_mb)
-    manager = BackupManager(_settings(), paths, Logger_)
+    _world(paths, size_mb, entropy=entropy)
+    manager = BackupManager(_settings(level), paths, Logger_)
     samples: list[float] = []
     sizes: list[int] = []
     for _ in range(trials):
@@ -103,6 +115,8 @@ def phase_backup(base: Path, *, trials: int, size_mb: int) -> dict[str, object]:
         "phase": "backup-create",
         "unit": "seconds",
         "world_mb": size_mb,
+        "entropy": entropy,
+        "compression_level": level,
         "archive_bytes": round(statistics.median(sizes)) if sizes else None,
         **stats(samples),
         "samples_raw": [round(value, 4) for value in samples],
@@ -129,6 +143,83 @@ def phase_restore(base: Path, *, trials: int, size_mb: int) -> dict[str, object]
         "world_mb": size_mb,
         **stats(samples),
         "samples_raw": [round(value, 4) for value in samples],
+    }
+
+
+def phase_compression(base: Path, *, trials: int, size_mb: int, entropy: str = "mixed") -> dict[str, object]:
+    """gzip level tradeoff on one unchanged world: CPU seconds versus bytes."""
+    paths = _paths(base, "compression-source")
+    _world(paths, size_mb, entropy=entropy)
+    rows: list[dict[str, object]] = []
+    for level in (1, 3, 6, 9):
+        manager = BackupManager(_settings(level), paths, Logger_)
+        samples: list[float] = []
+        sizes: list[int] = []
+        for _ in range(max(2, trials)):
+            started = time.perf_counter()
+            info = manager.create(reason="manual")
+            samples.append(time.perf_counter() - started)
+            if info is not None:
+                sizes.append(info.size)
+        rows.append(
+            {
+                "level": level,
+                "median_seconds": round(statistics.median(samples), 4) if samples else None,
+                "min_seconds": round(min(samples), 4) if samples else None,
+                "max_seconds": round(max(samples), 4) if samples else None,
+                "archive_bytes": round(statistics.median(sizes)) if sizes else None,
+                "samples": len(samples),
+            }
+        )
+    reference = next((row["archive_bytes"] for row in rows if row["level"] == 9), None)
+    for row in rows:
+        if reference and row["archive_bytes"]:
+            row["ratio_vs_level9"] = round(int(row["archive_bytes"]) / int(reference), 3)
+    return {
+        "phase": "backup-compression",
+        "unit": "seconds",
+        "world_mb": size_mb,
+        "entropy": entropy,
+        "levels": rows,
+    }
+
+
+def phase_worker(base: Path, *, trials: int) -> dict[str, object]:
+    """Prove scheduling a slow job does not run it on the caller's thread."""
+    import threading
+
+    from cond.jobs import BackgroundWorker
+
+    worker = BackgroundWorker(Logger_)
+    worker.start()
+    submit_ms: list[float] = []
+    poll_ms: list[float] = []
+    job_seconds: list[float] = []
+    try:
+        for _ in range(max(3, trials)):
+            release = threading.Event()
+            started = time.perf_counter()
+            submitted = worker.submit("bench", lambda: time.sleep(0.25))
+            submit_ms.append((time.perf_counter() - started) * 1000)
+            if not submitted:
+                continue
+            poll_started = time.perf_counter()
+            worker.poll()
+            poll_ms.append((time.perf_counter() - poll_started) * 1000)
+            release.set()
+            worker.wait_idle(2.0)
+            results = worker.poll()
+            if results:
+                job_seconds.append(results[-1].duration)
+    finally:
+        worker.stop(2.0)
+    return {
+        "phase": "worker-responsiveness",
+        "unit": "milliseconds",
+        "submit_ms": stats(submit_ms),
+        "poll_ms": stats(poll_ms),
+        "job_seconds": stats(job_seconds),
+        "note": "a 0.5 s job must not appear in submit or poll time",
     }
 
 
@@ -205,22 +296,38 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--phase",
         action="append",
-        choices=["backup", "restore", "modlock"],
-        help="repeatable; default is all three",
+        choices=["backup", "restore", "modlock", "compression", "worker"],
+        help="repeatable; default is all phases",
     )
+    parser.add_argument("--entropy", choices=["compressible", "mixed"], default="mixed")
+    parser.add_argument("--compression-level", type=int, choices=range(1, 10), default=9)
     parser.add_argument("--json-out", type=Path)
     args = parser.parse_args(argv)
-    phases = args.phase or ["backup", "restore", "modlock"]
+    phases = args.phase or ["backup", "restore", "modlock", "compression", "worker"]
     started = time.time()
     with tempfile.TemporaryDirectory(prefix="conand-bench-") as temporary:
         base = Path(temporary)
         results = []
         if "backup" in phases:
-            results.append(phase_backup(base, trials=args.trials, size_mb=args.size_mb))
+            results.append(
+                phase_backup(
+                    base,
+                    trials=args.trials,
+                    size_mb=args.size_mb,
+                    level=args.compression_level,
+                    entropy=args.entropy,
+                )
+            )
         if "restore" in phases:
             results.append(phase_restore(base, trials=args.trials, size_mb=args.size_mb))
         if "modlock" in phases:
             results.append(phase_modlock(base, trials=max(3, args.trials), items=args.items))
+        if "compression" in phases:
+            results.append(
+                phase_compression(base, trials=max(2, args.trials), size_mb=args.size_mb, entropy=args.entropy)
+            )
+        if "worker" in phases:
+            results.append(phase_worker(base, trials=max(3, args.trials)))
     payload = {
         "schema": SCHEMA,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started)),
