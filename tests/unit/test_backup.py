@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
@@ -294,3 +295,246 @@ def test_two_backups_in_the_same_second_get_distinct_ids(paths, make_settings, l
     assert first.path.name != second.path.name
     assert first.backup_id != second.backup_id
     assert first.backup_id.startswith("20260101T120000Z-")
+
+
+# --------------------------------------------------------------------------
+# Agent D: fault injection at the atomic transitions
+# --------------------------------------------------------------------------
+def backups_left(paths: Paths) -> list[str]:
+    return sorted(path.name for path in paths.backups.iterdir() if path.name.startswith("conanexiles-"))
+
+def work_left(paths: Paths) -> list[str]:
+    return sorted(path.name for path in paths.backups.iterdir() if path.name.startswith((".work-", ".tmp-", ".restore-")))
+
+def build_archive(paths: Paths, world: Path | None, members: dict[str, bytes], manifest: object | None = None) -> Path:
+    """Write a well-checksummed archive with explicit members and a sidecar."""
+    entries = [{"path": name, "sha256": "x", "size": len(data)} for name, data in members.items()]
+    payload = manifest if manifest is not None else {
+        "schema": 1, "created_at": "2026-01-01T00:00:00Z", "reason": "manual", "files": entries,
+    }
+    archive = paths.backups / "conanexiles-20260101T000000Z-manual.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        blob = json.dumps(payload).encode()
+        info = tarfile.TarInfo("manifest.json")
+        info.size = len(blob)
+        tar.addfile(info, io.BytesIO(blob))
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    archive.with_suffix(archive.suffix + ".sha256").write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+    return archive
+
+def test_enospc_while_staging_is_clean(paths: Paths, make_settings, log, monkeypatch):
+    make_db(paths.saved_dir / "game.db")
+    paths.config_dir.mkdir(parents=True, exist_ok=True)
+    (paths.config_dir / "ServerSettings.ini").write_text("x", encoding="utf-8")
+
+    def full(_source, _destination, **_kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr("cond.backup.shutil.copyfile", full)
+    with pytest.raises(BackupError, match="space"):
+        manager(paths, make_settings(), log).create()
+    assert backups_left(paths) == []
+    assert work_left(paths) == []
+
+def test_fsync_failure_while_writing_the_archive_is_clean(paths: Paths, make_settings, log, monkeypatch):
+    make_db(paths.saved_dir / "game.db")
+
+    def broken(_fd):
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(os, "fsync", broken)
+    with pytest.raises(BackupError):
+        manager(paths, make_settings(), log).create()
+    assert backups_left(paths) == []
+    assert work_left(paths) == []
+
+def test_sidecar_write_failure_leaves_no_half_finalized_backup(paths: Paths, make_settings, log, monkeypatch):
+    make_db(paths.saved_dir / "game.db")
+    real = Path.write_text
+
+    def flaky(self, data, **kwargs):
+        if self.name.endswith(".sha256"):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(self, data, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", flaky)
+    with pytest.raises(BackupError, match="space"):
+        manager(paths, make_settings(), log).create()
+    assert backups_left(paths) == []
+    assert work_left(paths) == []
+
+def test_cross_device_finalize_falls_back_to_a_local_copy(paths: Paths, make_settings, log, monkeypatch):
+    make_db(paths.saved_dir / "game.db")
+    real = os.replace
+    state = {"raised": False}
+
+    def flaky(source, destination, **kwargs):
+        source_path = Path(source)
+        if not state["raised"] and source_path.name.startswith(".tmp-") and source_path.suffix == ".gz":
+            state["raised"] = True
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real(source, destination, **kwargs)
+
+    monkeypatch.setattr("cond.backup.os.replace", flaky)
+    info = manager(paths, make_settings(), log).create()
+    assert info is not None
+    assert state["raised"] is True
+    manager(paths, make_settings(), log).verify(info.path)
+    assert work_left(paths) == []
+
+def test_space_is_rechecked_after_staging(paths: Paths, make_settings, log, monkeypatch):
+    make_db(paths.saved_dir / "game.db")
+    calls: list[int] = []
+
+    def fake_free(_path):
+        calls.append(1)
+        return 10 * 1024**3 if len(calls) == 1 else 0
+
+    monkeypatch.setattr(backup_module, "free_bytes", fake_free)
+    with pytest.raises(BackupError, match="space"):
+        manager(paths, make_settings(), log).create()
+    assert len(calls) >= 2, "the free-space estimate must be re-checked after staging"
+    assert backups_left(paths) == []
+
+def test_read_only_target_reports_a_backup_error(paths: Paths, make_settings, log):
+    if os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    make_db(paths.saved_dir / "game.db")
+    paths.backups.chmod(0o500)
+    try:
+        with pytest.raises(BackupError):
+            manager(paths, make_settings(), log).create()
+    finally:
+        paths.backups.chmod(0o755)
+
+def test_verify_reports_a_missing_member_without_a_keyerror(paths: Paths, make_settings, log):
+    archive = build_archive(paths, None, {}, manifest={
+        "schema": 1, "created_at": "2026-01-01T00:00:00Z", "reason": "manual",
+        "files": [{"path": "Saved/game.db", "sha256": "x", "size": 4}],
+    })
+    with pytest.raises(BackupError, match="missing"):
+        manager(paths, make_settings(), log).verify(archive)
+
+def test_partial_manifest_is_rejected_and_the_world_is_untouched(paths: Paths, make_settings, log):
+    make_db(paths.saved_dir / "game.db", "keep")
+    before = (paths.saved_dir / "game.db").read_bytes()
+    archive = paths.backups / "conanexiles-20260101T000001Z-broken.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        blob = b'{"schema": 1, "files": ["'
+        info = tarfile.TarInfo("manifest.json")
+        info.size = len(blob)
+        tar.addfile(info, io.BytesIO(blob))
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    archive.with_suffix(archive.suffix + ".sha256").write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+    with pytest.raises(BackupError, match="manifest"):
+        manager(paths, make_settings(), log).restore(archive)
+    assert (paths.saved_dir / "game.db").read_bytes() == before
+
+def test_a_manifest_first_archive_still_restores(paths: Paths, make_settings, log):
+    """Old archives may not list the manifest last; member order must not matter."""
+    make_db(paths.saved_dir / "game.db", "old")
+    payload = paths.backups / "restored.db"
+    make_db(payload, "restored")
+    blob = payload.read_bytes()
+    manifest = {"schema": 1, "created_at": "2026-01-01T00:00:00Z", "reason": "manual",
+                "files": [{"path": "Saved/game.db", "sha256": "x", "size": len(blob)}]}
+    archive = paths.backups / "conanexiles-20260101T000002Z-manual.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        raw = json.dumps(manifest).encode()
+        info = tarfile.TarInfo("manifest.json")
+        info.size = len(raw)
+        tar.addfile(info, io.BytesIO(raw))
+        info = tarfile.TarInfo("Saved/game.db")
+        info.size = len(blob)
+        tar.addfile(info, io.BytesIO(blob))
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    archive.with_suffix(archive.suffix + ".sha256").write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+    payload.unlink()
+    manager(paths, make_settings(), log).restore(archive)
+    assert rows(paths.saved_dir / "game.db") == ["restored"]
+
+def test_a_bad_member_late_in_the_archive_never_touches_the_world(paths: Paths, make_settings, log):
+    make_db(paths.saved_dir / "game.db", "keep")
+    before = (paths.saved_dir / "game.db").read_bytes()
+    payload = paths.backups / "incoming.db"
+    make_db(payload, "new")
+    blob = payload.read_bytes()
+    payload.unlink()
+    manifest = {"schema": 1, "created_at": "2026-01-01T00:00:00Z", "reason": "manual",
+                "files": [{"path": "Saved/game.db", "sha256": "x", "size": len(blob)}]}
+    archive = paths.backups / "conanexiles-20260101T000003Z-manual.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        raw = json.dumps(manifest).encode()
+        info = tarfile.TarInfo("manifest.json")
+        info.size = len(raw)
+        tar.addfile(info, io.BytesIO(raw))
+        info = tarfile.TarInfo("Saved/game.db")
+        info.size = len(blob)
+        tar.addfile(info, io.BytesIO(blob))
+        evil = tarfile.TarInfo("../evil")
+        evil.size = 4
+        tar.addfile(evil, io.BytesIO(b"evil"))
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    archive.with_suffix(archive.suffix + ".sha256").write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+
+    with pytest.raises(RestoreError):
+        manager(paths, make_settings(), log).restore(archive)
+    assert (paths.saved_dir / "game.db").read_bytes() == before
+
+def test_interrupted_restore_leaves_the_world_unchanged(paths: Paths, make_settings, log, monkeypatch):
+    """A failure while installing must not leave a mix of old and new world files."""
+    make_db(paths.saved_dir / "game.db", "old")
+    paths.config_dir.mkdir(parents=True, exist_ok=True)
+    (paths.config_dir / "ServerSettings.ini").write_text("old", encoding="utf-8")
+    info = manager(paths, make_settings(), log).create(reason="before")
+    assert info is not None
+    make_db(paths.saved_dir / "game.db", "new")
+    (paths.config_dir / "ServerSettings.ini").write_text("new", encoding="utf-8")
+    before_db = (paths.saved_dir / "game.db").read_bytes()
+
+    real = backup_module.shutil.copyfile
+
+    def dying(source, destination, **kwargs):
+        if Path(source).name == "game.db" and ".restore-" in str(source):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(source, destination, **kwargs)
+
+    monkeypatch.setattr("cond.backup.shutil.copyfile", dying)
+    with pytest.raises((BackupError, RestoreError)):
+        manager(paths, make_settings(), log).restore(info.path)
+    assert (paths.saved_dir / "game.db").read_bytes() == before_db
+    assert (paths.config_dir / "ServerSettings.ini").read_text(encoding="utf-8") == "new"
+    assert not [name for name in (paths.saved_dir).iterdir() if name.name.startswith(".restore-")]
+
+def test_extraction_stops_when_the_disk_fills(paths: Paths, make_settings, log, monkeypatch):
+    make_db(paths.saved_dir / "game.db", "keep")
+    before = (paths.saved_dir / "game.db").read_bytes()
+    info = manager(paths, make_settings(), log).create()
+    assert info is not None
+    calls: list[int] = []
+
+    def fake_free(_path):
+        calls.append(1)
+        return 10 * 1024**3 if len(calls) == 1 else 0
+
+    monkeypatch.setattr(backup_module, "free_bytes", fake_free)
+    with pytest.raises(RestoreError, match="space"):
+        manager(paths, make_settings(), log).restore(info.path)
+    assert (paths.saved_dir / "game.db").read_bytes() == before
+
+def test_prune_never_deletes_a_pending_upload(paths: Paths, make_settings, log):
+    for index in range(5):
+        stamp = f"2026010{index + 1}T000000Z"
+        (paths.backups / f"conanexiles-{stamp}-scheduled.tar.gz").write_bytes(b"x")
+    oldest = paths.backups / "conanexiles-20260101T000000Z-scheduled.tar.gz"
+    newest = paths.backups / "conanexiles-20260105T000000Z-scheduled.tar.gz"
+    mgr = manager(paths, make_settings(backup_retention=1), log)
+    mgr.protect_provider = lambda: {oldest}
+    mgr.prune()
+    names = backups_left(paths)
+    assert newest.name in names, "the last-known-good archive must survive"
+    assert oldest.name in names, "an archive with a pending upload must survive"
