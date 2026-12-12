@@ -323,6 +323,10 @@ jobs:
           docker run --rm --platform linux/amd64 --entrypoint python3 "$IMAGE" \
             -c "import boto3, prometheus_client; print('boto3', boto3.__version__)"
           docker run --rm --platform linux/amd64 --entrypoint age "$IMAGE" --version
+          # Hardening: the base image's unused Go service manager is removed, so
+          # its stale stdlib cannot produce scanner findings again.
+          docker run --rm --platform linux/amd64 --entrypoint bash "$IMAGE" \
+            -c 'test ! -e /usr/bin/pebble && echo "pebble absent"'
 
       - name: Container integration tests
         run: |

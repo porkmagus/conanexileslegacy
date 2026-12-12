@@ -83,6 +83,11 @@ three UDP ports.
   reference, so a Dependabot bump cannot leave a misleading label.
 - Wine: the distribution's Wine 10.x packages, installed at build time. The
   WineHQ alternative is an explicit, non-default build argument.
+- The Ubuntu 26.04 base ships Canonical's `pebble` service manager as an unused
+  10.6 MB Go binary (not dpkg-owned). The runtime has its own supervisor, so the
+  binary and its state directory are removed at build time; the build asserts it
+  is absent. This also removes a stale Go stdlib that scanners reported seven
+  CVEs against.
 - SteamCMD: downloaded from Valve's CDN over HTTPS at image build, then
   self-updates at runtime inside `/opt/steamcmd`. There is no upstream-published
   checksum to pin; the build fails closed on a TLS or HTTP error.
