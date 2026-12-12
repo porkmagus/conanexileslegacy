@@ -1,0 +1,30 @@
+# Conan Exiles Legacy with explicit container resource limits.
+#
+# Optional example. The defaults are unchanged; this file only shows how to cap
+# CPU, memory, swap and file descriptors for the single game container. Values
+# are starting points, not measured recommendations — watch the game's own
+# memory use with mods before tightening them.
+#
+#   docker compose -f docker-compose.yml -f examples/resource-limits/docker-compose.yml up -d
+#
+# Compose may ignore some of these fields in Swarm mode or with a non-Linux
+# kernel; `docker inspect` shows what the container actually received.
+name: conanexileslegacy
+
+services:
+  conan:
+    cpus: "${CONAN_CPUS:-2.0}"
+    # Optional CPU pinning; remove the comment and choose idle cores.
+    # cpuset: "2-3"
+    mem_limit: "${CONAN_MEMORY:-8g}"
+    # Equal to mem_limit: the container cannot grow into host swap.
+    memswap_limit: "${CONAN_MEMORY:-8g}"
+    pids_limit: 512
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    environment:
+      # Keep the runtime's own capacity planning informed. 10 GiB is the
+      # install/update floor; backups need additional room on /backups.
+      DISK_MIN_FREE_GB: "${DISK_MIN_FREE_GB:-10}"

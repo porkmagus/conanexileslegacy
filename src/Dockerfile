@@ -4,12 +4,12 @@
 # Ubuntu 24.04 ships Wine 9.x, which is what this fork has been validated on.
 FROM ubuntu:24.04
 
-ARG VERSION=1.1.0
+ARG VERSION=1.2.0
 ARG REVISION=unknown
 ARG CREATED=unknown
 
 LABEL org.opencontainers.image.title="Conan Exiles Legacy — Dedicated Server for Docker" \
-      org.opencontainers.image.description="Legacy (UE4) Conan Exiles dedicated server under Wine: verified Legacy installs, Workshop collections, atomic mod generations, player-aware scheduled restarts, WAL-safe backups and a real A2S health check." \
+      org.opencontainers.image.description="Legacy (UE4) Conan Exiles dedicated server under Wine: verified Legacy installs, Workshop collections, atomic mod generations, player-aware scheduled restarts, WAL-safe local and encrypted offsite backups, read-only metrics and a real A2S health check." \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.source="https://github.com/porkmagus/conanexileslegacy" \
       org.opencontainers.image.url="https://github.com/porkmagus/conanexileslegacy" \
@@ -39,6 +39,7 @@ ENV LANG=C.UTF-8 \
 RUN dpkg --add-architecture i386 \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
+        age \
         ca-certificates \
         curl \
         tar \
@@ -46,6 +47,7 @@ RUN dpkg --add-architecture i386 \
         locales \
         procps \
         python3 \
+        python3-pip \
         sqlite3 \
         tzdata \
         xauth \
@@ -66,6 +68,13 @@ RUN useradd --system --create-home --user-group --shell /usr/sbin/nologin conan 
     && chown -R conan:conan /opt/steamcmd /conanexiles /backups /home/conan /var/lib/conand
 
 WORKDIR /
+# Runtime dependencies are hash-locked; see src/requirements.txt. They are only
+# imported when the matching feature is enabled.
+COPY requirements.txt /tmp/requirements.txt
+RUN python3 -m pip install --no-cache-dir --require-hashes --break-system-packages \
+        --disable-pip-version-check -r /tmp/requirements.txt \
+    && rm -f /tmp/requirements.txt
+
 COPY cond /opt/conand/cond
 COPY bin/conand /usr/local/bin/conand
 COPY usr/bin/rconcli /usr/bin/rconcli

@@ -1,0 +1,58 @@
+# Conan Exiles Legacy + encrypted offsite backups on S3-compatible storage.
+#
+# This is an *optional* overlay example, not the default deployment. It keeps the
+# canonical stack unchanged and adds only the settings the remote feature needs.
+#
+#   cp ../../.env.example .env
+#   cp .env.example .env.remote   # merge the values below into .env
+#   mkdir -p secrets && age-keygen -o secrets/age_identity
+#   age-keygen -y secrets/age_identity > secrets/age_recipient
+#   docker compose up -d
+#
+# Keep the identity file off the host that only uploads, if you can: an
+# upload-only host needs the recipient (public key) alone.
+name: conanexileslegacy
+
+services:
+  conan:
+    image: ghcr.io/porkmagus/conanexileslegacy:latest
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 180s
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - .env
+    environment:
+      BACKUP_REMOTE_ENABLED: "true"
+      BACKUP_REMOTE_ENDPOINT: "${BACKUP_REMOTE_ENDPOINT:?set BACKUP_REMOTE_ENDPOINT in .env}"
+      BACKUP_REMOTE_BUCKET: "${BACKUP_REMOTE_BUCKET:?set BACKUP_REMOTE_BUCKET in .env}"
+      BACKUP_REMOTE_PREFIX: "${BACKUP_REMOTE_PREFIX:?set BACKUP_REMOTE_PREFIX in .env}"
+      BACKUP_REMOTE_REGION: "${BACKUP_REMOTE_REGION:-us-east-1}"
+      BACKUP_REMOTE_RETENTION: "${BACKUP_REMOTE_RETENTION:-7}"
+      BACKUP_ENCRYPTION_ENABLED: "${BACKUP_ENCRYPTION_ENABLED:-true}"
+      BACKUP_ENCRYPTION_RECIPIENT_FILE: /run/secrets/age_recipient
+      BACKUP_ENCRYPTION_IDENTITY_FILE: /run/secrets/age_identity
+      PINGER_PORT: "${PINGER_PORT:-7778}"
+    ports:
+      - "${GAME_PORT:-7777}:${GAME_PORT:-7777}/udp"
+      - "${PINGER_PORT:-7778}:${PINGER_PORT:-7778}/udp"
+      - "${QUERY_PORT:-27015}:${QUERY_PORT:-27015}/udp"
+    volumes:
+      - legacy_data:/conanexiles
+      - legacy_wine:/wine
+      - legacy_backups:/backups
+      # Recipient (public) and identity (private). Read-only, owned by the host.
+      - ./secrets/age_recipient:/run/secrets/age_recipient:ro
+      - ./secrets/age_identity:/run/secrets/age_identity:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  legacy_data:
+  legacy_wine:
+  legacy_backups:

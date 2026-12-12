@@ -92,10 +92,35 @@ jobs:
           python-version: "3.12"
 
       - name: Install test dependencies
-        run: python -m pip install --disable-pip-version-check pytest
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age
+          python -m pip install --disable-pip-version-check pytest
+          python -m pip install --disable-pip-version-check --require-hashes -r src/requirements.txt
 
       - name: Run tests
         run: python -m pytest -q
+
+  remote-s3:
+    name: Remote backups against a real S3 service
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check pytest
+          python -m pip install --disable-pip-version-check --require-hashes -r src/requirements.txt
+
+      - name: Run the offsite drill against a pinned local S3 service
+        run: tests/integration/remote/run.sh
 
   image:
     name: Build linux/amd64 image and run container tests
@@ -137,6 +162,13 @@ jobs:
           '
           docker run --rm --platform linux/amd64 "$IMAGE" --version
           docker image inspect "$IMAGE" --format '{{json .Config.Healthcheck}}' | grep -q healthcheck
+
+      - name: Runtime dependencies and age are present in the image
+        run: |
+          set -euo pipefail
+          docker run --rm --platform linux/amd64 --entrypoint python3 "$IMAGE" \
+            -c "import boto3, prometheus_client; print('boto3', boto3.__version__)"
+          docker run --rm --platform linux/amd64 --entrypoint age "$IMAGE" --version
 
       - name: Container integration tests
         run: |
