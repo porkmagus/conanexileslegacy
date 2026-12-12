@@ -113,8 +113,25 @@ jobs:
           python -m pip install --disable-pip-version-check pytest
           python -m pip install --disable-pip-version-check --require-hashes -r src/requirements.txt
 
+      - name: Record the interpreter and dependency versions
+        run: |
+          set -euo pipefail
+          {
+            python -VV
+            python -c "import sys; print('prefix', sys.prefix)"
+            python -m pip freeze | sort
+          } | tee "python-${{ matrix.python-version }}.txt"
+
       - name: Run tests
         run: python -m pytest -q
+
+      - name: Upload the matrix report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: python-${{ matrix.python-version }}
+          path: python-${{ matrix.python-version }}.txt
+          retention-days: 90
 
   remote-s3:
     name: Remote backups against a real S3 service (Python 3.14)
@@ -235,9 +252,11 @@ jobs:
           for command in "profile list --json" "config validate --json" "mods status --json" \
                          "storage status --json" "doctor --json" "status --json"; do
             echo "--- conand $command"
+            # Through the entrypoint: it remaps the conan user to PUID/PGID, which
+            # a bare `--entrypoint conand` would skip.
             docker run --rm --platform linux/amd64 \
               -e ADMIN_PASSWORD=ci-password-1 \
-              --entrypoint conand "$IMAGE" $command > /tmp/out.json || true
+              "$IMAGE" $command > /tmp/out.json || true
             python3 - <<'PY'
           import json
           data = json.load(open("/tmp/out.json"))
