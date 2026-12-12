@@ -1,0 +1,207 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/porkmagus/conanexileslegacy/main/tools/bench-schema.json",
+  "title": "Conan Exiles Legacy synthetic benchmark report",
+  "description": "Machine-readable report emitted by tools/bench.py under the top-level 'report' key of its JSON output (the legacy top-level shape is preserved unchanged; 'report' is additive). Unknown-value semantics: JSON null means 'not measured or not knowable on this host' and is never a measurement of zero; percentiles p95/p99 are OMITTED entirely unless the repetition count justifies them (p95 needs >= 20 samples, p99 needs >= 100 samples); stdev is null below 2 samples. Freshness semantics: generated_at stamps the run; provenance.repo_commit and provenance.image_digest identify exactly what was measured, and comparison.baseline.generated_at exposes the baseline's age so a stale baseline is visible in the data itself. Comparison verdicts are only 'better'/'same'/'worse' when both sides carry enough samples (>= 3 per compared series) and a named baseline; otherwise the verdict is 'insufficient-data'.",
+  "type": "object",
+  "required": [
+    "report_schema",
+    "report_id",
+    "label",
+    "generated_at",
+    "duration_seconds",
+    "tool",
+    "provenance",
+    "host",
+    "workload",
+    "feature_flags",
+    "cache_state",
+    "trials",
+    "summary",
+    "comparison",
+    "scope"
+  ],
+  "properties": {
+    "report_schema": {
+      "const": 1,
+      "description": "Version of this report format. Independent of the legacy top-level 'schema' field, which stays 1."
+    },
+    "report_id": {
+      "type": "string",
+      "description": "Opaque identifier of this run: label, timestamp and repo commit (or 'no-commit')."
+    },
+    "label": {
+      "type": "string",
+      "description": "Human label for the run, e.g. 'baseline', 'candidate', 'v1.3.0-rc.1'."
+    },
+    "generated_at": {
+      "type": "string",
+      "description": "UTC ISO-8601 second precision, suffix Z."
+    },
+    "duration_seconds": {
+      "type": "number",
+      "description": "Wall time of the whole bench run."
+    },
+    "tool": {
+      "type": "object",
+      "required": ["name", "command"],
+      "properties": {
+        "name": {"type": "string"},
+        "command": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Exact argv of the invocation, program first."
+        },
+        "report_schema": {"type": "integer"}
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["repo_commit", "repo_dirty", "image_ref", "image_digest"],
+      "description": "What was measured. null = unknown (e.g. no git checkout, no image metadata visible from the bench host).",
+      "properties": {
+        "repo_commit": {"type": ["string", "null"]},
+        "repo_dirty": {"type": ["boolean", "null"]},
+        "image_ref": {"type": ["string", "null"]},
+        "image_digest": {"type": ["string", "null"]}
+      }
+    },
+    "host": {
+      "type": "object",
+      "required": ["platform", "machine", "python", "cpu_model", "cpu_cores", "kernel", "memory_bytes", "filesystem", "container_runtime"],
+      "description": "Host metadata captured at run time. Any value may be null where the host does not expose it; null is never zero.",
+      "properties": {
+        "platform": {"type": ["string", "null"]},
+        "machine": {"type": ["string", "null"]},
+        "python": {"type": ["string", "null"]},
+        "cpu_model": {"type": ["string", "null"]},
+        "cpu_cores": {"type": ["integer", "null"]},
+        "kernel": {"type": ["string", "null"]},
+        "memory_bytes": {"type": ["integer", "null"]},
+        "filesystem": {
+          "type": "object",
+          "required": ["type", "total_bytes", "free_bytes"],
+          "properties": {
+            "type": {"type": ["string", "null"]},
+            "total_bytes": {"type": ["integer", "null"]},
+            "free_bytes": {"type": ["integer", "null"]}
+          }
+        },
+        "container_runtime": {
+          "type": "object",
+          "required": ["name", "version"],
+          "properties": {
+            "name": {"type": ["string", "null"]},
+            "version": {"type": ["string", "null"]}
+          }
+        }
+      }
+    },
+    "workload": {
+      "type": "object",
+      "required": ["kind", "world_snapshot_id", "world_bytes", "mod_count", "mod_bytes", "player_load", "tick_settings", "phases", "parameters"],
+      "description": "What was run. Synthetic worlds are identified by a deterministic id derived from their generator parameters, not by content hashing at run time. player_load is 0 for these phases (no simulated players); tick_settings is null because tick rates are a game-server property that the synthetic harness cannot set or observe.",
+      "properties": {
+        "kind": {"const": "synthetic"},
+        "world_snapshot_id": {"type": ["string", "null"]},
+        "world_bytes": {"type": ["integer", "null"]},
+        "mod_count": {"type": ["integer", "null"]},
+        "mod_bytes": {"type": ["integer", "null"]},
+        "player_load": {"type": ["integer", "null"]},
+        "tick_settings": {"type": ["null", "object"]},
+        "phases": {"type": "array", "items": {"type": "string"}},
+        "parameters": {"type": "object"}
+      }
+    },
+    "feature_flags": {
+      "type": "object",
+      "required": ["cli", "env"],
+      "description": "Phase-shaping flags. env contains only an allowlist of non-secret variables (never a full environment dump).",
+      "properties": {
+        "cli": {"type": "object"},
+        "env": {"type": "object"}
+      }
+    },
+    "cache_state": {
+      "enum": ["cold", "warm", "unknown"],
+      "description": "Declared by the operator (--cache-state). 'unknown' is the default and must never be silently treated as 'cold'."
+    },
+    "trials": {
+      "type": "array",
+      "description": "One raw record per measured repetition, in execution order.",
+      "items": {
+        "type": "object",
+        "required": ["phase", "series", "trial", "value", "unit", "command"],
+        "properties": {
+          "phase": {"type": "string"},
+          "series": {"type": "string"},
+          "trial": {"type": "integer", "minimum": 0},
+          "value": {"type": "number"},
+          "unit": {"type": "string"},
+          "command": {"type": "string", "description": "Exact operation measured for this series."}
+        }
+      }
+    },
+    "summary": {
+      "type": "array",
+      "description": "One entry per (phase, series). p95 appears only with >= 20 repetitions, p99 only with >= 100; both keys are absent otherwise. stdev is null below 2 repetitions. median/min/max are null only for series with zero samples.",
+      "items": {
+        "type": "object",
+        "required": ["phase", "series", "unit", "direction", "repetitions", "median", "min", "max", "stdev", "samples_raw", "command"],
+        "properties": {
+          "phase": {"type": "string"},
+          "series": {"type": "string"},
+          "unit": {"type": "string"},
+          "direction": {"enum": ["lower-is-better", "higher-is-better"]},
+          "repetitions": {"type": "integer", "minimum": 0},
+          "median": {"type": ["number", "null"]},
+          "min": {"type": ["number", "null"]},
+          "max": {"type": ["number", "null"]},
+          "stdev": {"type": ["number", "null"]},
+          "p95": {"type": "number", "description": "Present only when repetitions >= 20."},
+          "p99": {"type": "number", "description": "Present only when repetitions >= 100."},
+          "samples_raw": {"type": "array", "items": {"type": "number"}},
+          "command": {"type": "string"}
+        }
+      }
+    },
+    "comparison": {
+      "type": "object",
+      "required": ["baseline", "verdict", "phases", "notes"],
+      "description": "Verdict against a named baseline. 'better'/'same'/'worse' require a named baseline and >= 3 samples per compared series on both sides; otherwise 'insufficient-data'. The margin for 'same' is max(5%, pooled relative standard error of the compared medians).",
+      "properties": {
+        "baseline": {
+          "type": ["object", "null"],
+          "required": ["name", "report_id", "generated_at"],
+          "properties": {
+            "name": {"type": ["string", "null"]},
+            "report_id": {"type": ["string", "null"]},
+            "generated_at": {"type": ["string", "null"]}
+          }
+        },
+        "verdict": {"enum": ["better", "same", "worse", "insufficient-data"]},
+        "phases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["phase", "series", "verdict"],
+            "properties": {
+              "phase": {"type": "string"},
+              "series": {"type": "string"},
+              "verdict": {"enum": ["better", "same", "worse", "insufficient-data"]},
+              "baseline_median": {"type": ["number", "null"]},
+              "candidate_median": {"type": ["number", "null"]},
+              "relative_delta": {"type": ["number", "null"]},
+              "reason": {"type": ["string", "null"]}
+            }
+          }
+        },
+        "notes": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "scope": {
+      "type": "string",
+      "description": "What the report does and does not cover."
+    }
+  }
+}
