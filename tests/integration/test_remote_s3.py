@@ -42,15 +42,13 @@ REGION = os.environ.get("CONAND_TEST_S3_REGION", "us-east-1")
 if not ENDPOINT:
     pytest.skip("CONAND_TEST_S3_ENDPOINT is not set", allow_module_level=True)
 
-PREFIX = f"tests/{uuid.uuid4().hex}"
-
-
 def remote_settings(**overrides) -> RemoteSettings:
     base: dict[str, object] = {
         "enabled": True,
         "endpoint": ENDPOINT,
         "bucket": BUCKET,
-        "prefix": PREFIX,
+        # Unique per store so tests cannot see each other's manifests.
+        "prefix": f"tests/{uuid.uuid4().hex}",
         "region": REGION,
         "allow_http": True,
         "path_style": True,
@@ -192,8 +190,9 @@ def test_retention_is_scoped_and_opt_in(tmp_path, store):
     assert second is not None
     upload(store, second)
 
-    dry = prune(store, remote_settings(retention=1), log, apply=False)
+    policy = remote_settings(prefix=store.settings.prefix, retention=1)
+    dry = prune(store, policy, log, apply=False)
     assert dry.deleted == []
-    result = prune(store, remote_settings(retention=1), log, apply=True)
+    result = prune(store, policy, log, apply=True)
     assert len(result.deleted) == 1
     assert [item.backup_id for item in list_manifests(store, log)] == [second.backup_id]
