@@ -40,6 +40,16 @@ class SteamError(ConanError):
     code = "steam"
 
 
+class Interrupted(ConanError):
+    """A long job was stopped on purpose (container stop, operator request).
+
+    It is not a failure: the caller reports it as a planned shutdown and exits
+    cleanly, so a stop during a first install does not look like a crash.
+    """
+
+    code = "interrupted"
+
+
 class VerificationError(ConanError):
     code = "verification"
 

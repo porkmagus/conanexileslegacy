@@ -14,7 +14,7 @@ pass=0
 fail=0
 created_env=0
 scratch="$(mktemp -d)"
-trap 'rm -rf "$scratch"; if [ "$created_env" = 1 ]; then rm -f .env; fi' EXIT
+trap 'rm -rf "$scratch"; rm -f "$root/.envfile-legacy.test.yml"; if [ "$created_env" = 1 ]; then rm -f .env; fi' EXIT
 
 if [ ! -f .env ]; then
     cp .env.example .env
@@ -50,6 +50,46 @@ expect_fail() {
 expect_ok "docker-compose.yml (prebuilt)" docker compose config --quiet
 expect_ok "docker-compose.yml + build overlay" \
     docker compose -f docker-compose.yml -f docker-compose.build.yml config --quiet
+
+# ---- the canonical file is the whole contract -----------------------------
+# Every public setting is present (active or commented), presence-sensitive
+# settings stay commented, the password is required and no env_file is needed.
+if python3 tools/check_compose_settings.py >"$scratch/settings" 2>&1; then
+    ok "docker-compose.yml documents every supported setting"
+else
+    bad "docker-compose.yml does not document every supported setting"
+    sed 's/^/     /' "$scratch/settings" | tail -10
+fi
+
+# ...and it renders with no .env at all, which is the promise.
+if (cd "$root" && env -u ADMIN_PASSWORD ADMIN_PASSWORD=no-env-required-password \
+    docker compose --env-file /dev/null config --quiet >"$scratch/noenv" 2>&1); then
+    ok "docker-compose.yml renders without any .env file"
+else
+    bad "docker-compose.yml needs an .env file"
+    sed 's/^/     /' "$scratch/noenv" | tail -5
+fi
+
+# ---- legacy .env deployments keep working --------------------------------
+# The documented migration is to uncomment `env_file: - .env`. That path must
+# still inject presence-sensitive settings, which the canonical file leaves
+# commented out on purpose.
+legacy_overlay="$root/.envfile-legacy.test.yml"
+cat > "$legacy_overlay" <<'YAML'
+services:
+  conan:
+    env_file:
+      - .env
+YAML
+printf 'MOD_IDS=111111222,333333444\n' >> .env
+if docker compose -f docker-compose.yml -f "$legacy_overlay" config 2>"$scratch/legacy.err" \
+    | grep -q 'MOD_IDS: 111111222,333333444'; then
+    ok "the documented env_file overlay still injects presence-sensitive .env values"
+else
+    bad "the documented env_file overlay does not inject .env values"
+    sed 's/^/     /' "$scratch/legacy.err" | tail -5
+fi
+rm -f "$legacy_overlay"
 
 # ---- Portainer files ------------------------------------------------------
 expect_ok "deploy/portainer/stack.yml (with password)" \

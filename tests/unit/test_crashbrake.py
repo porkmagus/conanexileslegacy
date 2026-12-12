@@ -87,7 +87,7 @@ def test_corrupt_state_is_reported_and_replaced(paths, log):
     assert "unreadable" in log.stream.getvalue()
     brake.record()
     payload = json.loads(paths.crash_state.read_text(encoding="utf-8"))
-    assert payload["schema"] == 1
+    assert payload["schema"] == 2
 
 
 def test_state_file_is_private(paths, log):

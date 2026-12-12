@@ -41,6 +41,7 @@ import signal
 import subprocess
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
@@ -62,6 +63,7 @@ from .errors import (
     BackupError,
     ConanError,
     ConfigError,
+    Interrupted,
     ModsError,
     ProcessError,
     RconError,
@@ -74,6 +76,7 @@ from .events import Event, NotificationService, NotifyConfig
 from .fsutil import file_lock, free_gb
 from .jobs import BACKUP, MODS_CHECK, STEAM_CHECK, BackgroundWorker, JobResult
 from .log import Logger
+from .logscan import GameLogClassifier
 from .maintenance import (
     PLAN_COUNTING,
     PLAN_DEFERRED,
@@ -92,6 +95,7 @@ from .maintenance import (
 from .metrics import MetricsService, ResourceEvent
 from .mods import Generation, ModManager, ModPlan, PreparedMods, read_mods_state, record_mods_failure
 from .paths import Paths
+from .progress import StartupProgress, format_duration
 from .rcon import broadcast as rcon_broadcast
 from .remote import S3Store
 from .remotequeue import RemoteQueue, RemoteUploader
@@ -111,8 +115,14 @@ PREPARED_MODS_MAX_AGE = 6 * 3600
 HEALTH_INTERVAL = 15.0
 STATE_WRITE_INTERVAL = 5.0
 SAVE_MARKERS = ("SaveWorld", "World saved", "Saving world", "Saving game", "SaveGame", "Saved the world")
+# Defaults only. The authoritative policy is CRASH_BRAKE_* in Settings; these
+# constants exist so a caller without settings (a diagnostic script, an old
+# test) still gets the documented 5-crashes-in-30-minutes behaviour.
 CRASH_WINDOW = 1800.0
 MAX_CRASHES = 5
+CRASH_REPORT_LINES = 40
+CRASH_REPORT_LIMIT = 10
+STARTUP_STAGES = 6
 BACKOFF_BASE = 15.0
 BACKOFF_MAX = 300.0
 SLOT_GRACE_SECONDS = 120.0
@@ -184,6 +194,18 @@ class RuntimeState:
     # the background worker is doing. They are observations, not controls.
     loop_lag: float | None = None
     worker: dict[str, Any] | None = None
+    # Additive startup/progress fields: what the runtime is doing right now,
+    # readable while it is still doing it (installing, downloading, waiting).
+    startup: dict[str, Any] | None = None
+    brake: dict[str, Any] | None = None
+    game_log: dict[str, Any] | None = None
+    # Additive exit accounting: the live PIDs are cleared when the process
+    # exits, and the last identity is kept under these explicitly historical
+    # fields so a stale PID can never look current again.
+    last_game_pid: int | None = None
+    last_exit_code: int | None = None
+    last_exit_signal: str | None = None
+    last_exit_at: float | None = None
     version_string: str = __version__
 
     def as_dict(self) -> dict[str, Any]:
@@ -193,7 +215,15 @@ class RuntimeState:
 class Child:
     """A managed game process with a line-pumping reader thread."""
 
-    def __init__(self, argv: list[str], env: dict[str, str], cwd: Path, log: Logger) -> None:
+    def __init__(
+        self,
+        argv: list[str],
+        env: dict[str, str],
+        cwd: Path,
+        log: Logger,
+        *,
+        classifier: GameLogClassifier | None = None,
+    ) -> None:
         self.argv = argv
         self.env = env
         self.cwd = cwd
@@ -201,6 +231,11 @@ class Child:
         self.process: subprocess.Popen | None = None
         self.marker_seen = False
         self.last_line = ""
+        self.classifier = classifier
+        # Bounded tail of the child's own output, kept for crash evidence. The
+        # original stream is never suppressed or rewritten; this is a copy.
+        self.recent: deque[str] = deque(maxlen=CRASH_REPORT_LINES)
+        self._since_report = 0
 
     def start(self) -> None:
         self.process = subprocess.Popen(
@@ -219,7 +254,15 @@ class Child:
     def _pump(self) -> None:
         assert self.process is not None and self.process.stdout is not None
         for line in self.process.stdout:
-            self.last_line = line.rstrip("\n")
+            text = line.rstrip("\n")
+            self.last_line = text
+            self.recent.append(text)
+            if self.classifier is not None:
+                self.classifier.feed(text)
+                self._since_report += 1
+                if self._since_report >= 200:
+                    self._since_report = 0
+                    self.classifier.report()
             self.log.child("game", line)
             if any(marker in line for marker in SAVE_MARKERS):
                 self.marker_seen = True
@@ -264,16 +307,35 @@ class Daemon:
         schedule_state: ScheduleState | None = None,
         remote_uploader: RemoteUploader | None = None,
         metrics_service: MetricsService | None = None,
+        progress: StartupProgress | None = None,
     ) -> None:
         self.settings = settings
         self.paths = paths
         self.log = log
+        # Live progress. Created before anything that can emit, so the Steam
+        # client and the mod manager can report through it.
+        self.progress = progress or StartupProgress(log)
+        self.progress.on_update = self._publish_startup
+        self.game_log = GameLogClassifier(log)
         # Shared with ModManager: SteamCMD calls (metadata, Workshop, install)
         # share state, so a background check can never overlap an update.
         self._steam_lock = threading.Lock()
         self.timing = timing or Timing()
-        self.steam = steam or SteamClient(settings, paths, log)
-        self.mod_manager = ModManager(settings, paths, self.steam, log, download_lock=self._steam_lock)
+        self.steam = steam or SteamClient(
+            settings,
+            paths,
+            log,
+            reporter=self.progress,
+            should_stop=lambda: self.stop_requested,
+        )
+        self.mod_manager = ModManager(
+            settings,
+            paths,
+            self.steam,
+            log,
+            download_lock=self._steam_lock,
+            progress=self.progress,
+        )
         self.backups = BackupManager(settings, paths, log)
         self.querier = querier
         self.run_forever = run_forever
@@ -333,12 +395,20 @@ class Daemon:
         # could not be confirmed must carry that doubt into the final report.
         self._planned_exit = False
         self._save_confirmed: bool | None = None
+        # One authoritative policy: CRASH_BRAKE_* settings, with the documented
+        # 5/30-minute defaults when the operator did not set them.
         self.brake = CrashBrake(
             paths.crash_state,
             log,
-            window=CRASH_WINDOW,
-            max_crashes=MAX_CRASHES,
+            window=float(settings.crash_brake_window_seconds),
+            max_crashes=int(settings.crash_brake_max_crashes),
+            enabled=bool(settings.crash_brake_enabled),
         )
+        # Operator reset requests already handled in this process. Coalescing is
+        # by request id so two CLI invocations cannot launch two games.
+        self._handled_requests: deque[str] = deque(maxlen=64)
+        self._reset_request_id: str | None = None
+        self._reset_outcome: str | None = None
         self.remote_queue: RemoteQueue | None = None
         self.remote_uploader: RemoteUploader | None = remote_uploader
         self.metrics_service: MetricsService | None = metrics_service
@@ -466,6 +536,36 @@ class Daemon:
     # ------------------------------------------------------------------
     # state reporting
     # ------------------------------------------------------------------
+    def _publish_startup(self) -> None:
+        """Publish the live startup block. Called from the progress reporter."""
+        if getattr(self, "state", None) is None:  # pragma: no cover - early emit
+            return
+        self._publish(startup=self.progress.snapshot())
+
+    def _brake_snapshot(self, *, state: Any = None) -> dict[str, Any]:
+        """The brake facts an operator needs, in one stable shape."""
+        current = self.brake.current() if state is None else state
+        policy = self.brake.policy
+        return {
+            "enabled": policy["enabled"],
+            "locked": current.locked,
+            "crashes": len(current.crashes),
+            "max_crashes": policy["max_crashes"],
+            "window_seconds": policy["window_seconds"],
+            "locked_at": current.locked_at,
+            "reason": current.reason,
+            "crashes_in_window": sorted(current.crashes),
+            "next_attempt_after": self.backoff_until or None,
+            "last_reset_at": current.last_reset_at,
+            "last_reset_request": current.last_reset_request,
+            "resets": current.resets,
+            "reset_outcome": self._reset_outcome,
+        }
+
+    def _publish_brake(self) -> None:
+        snapshot = self._brake_snapshot()
+        self._publish(brake=snapshot, crashes=snapshot["crashes"])
+
     def _enter(self, state: State, message: str = "", **extra: Any) -> None:
         with self._state_lock:
             if self.state.state != state.value or message != self.state.message:
@@ -498,7 +598,19 @@ class Daemon:
             self.next_state_write = now + STATE_WRITE_INTERVAL
             self.state.updated_at = self.timing.wall()
             self.state.pid = os.getpid()
-            self.state.child_pid = self.child.pid() if self.child else None
+            # A PID is only "live" while the process is. Reporting a dead
+            # child's PID as current is what made a crashed server look running.
+            self.state.child_pid = (
+                self.child.pid() if self.child is not None and self.child.alive() else None
+            )
+            if self.state.child_pid is None and self.state.game_pid is not None:
+                # The managed process is gone. Keep its identity under the
+                # explicitly historical field so a stale PID can never be read
+                # as the live server (that is what made a dead server look
+                # running after the crash-loop brake engaged).
+                self.state.last_game_pid = self.state.game_pid
+                self.state.last_exit_at = self.state.last_exit_at or self.timing.wall()
+                self.state.game_pid = None
             if self.notification is not None:
                 self.state.notify = self.notification.status()
             target = self.paths.state_file
@@ -554,29 +666,10 @@ class Daemon:
             self._stop_notifications()
 
     def _run_locked(self) -> int:
+        self.progress.begin(STARTUP_STAGES)
         try:
-            brake = self.brake.prune()
-            if brake.locked:
-                self._publish(crashes=len(brake.crashes))
-                self.log.error(
-                    "crash-loop brake is engaged; refusing to launch",
-                    crashes=len(brake.crashes),
-                    reason=brake.reason,
-                    hint="fix the cause, then run `conand crash-brake reset` (or delete "
-                    "/conanexiles/.conand/crash-state.json)",
-                )
-                self._enter(State.DEGRADED, "crash loop; automation stopped")
-                self._notify(
-                    "crash-loop",
-                    "crash",
-                    "Crash loop brake engaged",
-                    "The runtime stopped launching after repeated crashes. "
-                    "Nothing will start until an operator resets the brake.",
-                    severity="error",
-                    fields=self._common_fields(Crashes=str(len(brake.crashes))),
-                    dedupe_key=f"crash-brake:{int(brake.locked_at or 0)}",
-                )
-                return 0
+            if not self._startup_preflight():
+                return self._paused_until_reset()
             if not self._prepare_install():
                 return 1
             if self.stop_requested:
@@ -596,14 +689,111 @@ class Daemon:
                 return 0
             self._supervise()
             return self._finish_stop()
+        except Interrupted as error:
+            # A stop during a long SteamCMD run is a planned shutdown, not a
+            # failure: the next start resumes, and no world or game process was
+            # touched, so nothing is claimed about a save.
+            self.log.info("startup interrupted", reason=error.message)
+            self.progress.fail(error.message)
+            self._enter(State.STOPPED, "startup interrupted by a stop request")
+            return 0
         except (ConfigError, SteamError, VerificationError, ModsError, UpdateError, ProcessError) as error:
             self.log.error("fatal", error=error.message, hint=error.hint or "")
+            self.progress.fail(error.message)
             self._enter(State.FAILED, error.message)
             return error.exit_code
         except Exception as error:  # pragma: no cover - defensive
             self.log.error("unexpected failure", error=repr(error))
+            self.progress.fail(repr(error))
             self._enter(State.FAILED, repr(error))
             return 1
+
+    def _startup_preflight(self) -> bool:
+        """Stage 1: prove the runtime owns the volume and can act before acting.
+
+        Returns False when a persisted crash lockout ends the launch; that is a
+        deliberate stop, not an error, so the container stays inspectable.
+        """
+        free = free_gb(self.paths.root)
+        brake = self.brake.prune()
+        self._publish_brake()
+        if brake.locked:
+            self.progress.stage(
+                "Preflight",
+                f"crash brake engaged | {len(brake.crashes)} crash(es) in "
+                f"{int(self.brake.window / 60)} min | refusing to launch",
+            )
+            self.log.error(
+                "crash-loop brake is engaged; refusing to launch",
+                crashes=len(brake.crashes),
+                reason=brake.reason,
+                hint=(
+                    "fix the cause, then run `conand crash-brake reset --resume` "
+                    "(one command, no container restart needed)"
+                ),
+            )
+            self._enter(State.DEGRADED, "crash loop; automation stopped")
+            self._notify(
+                "crash-loop",
+                "crash",
+                "Crash loop brake engaged",
+                "The runtime stopped launching after repeated crashes. "
+                "Nothing will start until an operator resets the brake with "
+                "`conand crash-brake reset --resume`.",
+                severity="error",
+                fields=self._common_fields(Crashes=str(len(brake.crashes))),
+                dedupe_key=f"crash-brake:{int(brake.locked_at or 0)}",
+            )
+            return False
+        detail_parts = ["permissions OK", f"{free:.1f}GiB free"]
+        if not self.brake.enabled:
+            detail_parts.append("crash brake disabled by configuration")
+        journal = self._read_journal()
+        if journal is not None:
+            detail_parts.append(f"interrupted update journal ({journal.get('phase')})")
+        installed = self.steam.installed_build()
+        if installed:
+            detail_parts.append(f"verified Legacy build {installed}")
+        self.progress.stage("Preflight", " | ".join(detail_parts))
+        self.log.info(
+            "crash-brake policy",
+            enabled=self.brake.enabled,
+            max_crashes=self.brake.max_crashes,
+            window_minutes=int(self.brake.window / 60),
+        )
+        return True
+
+    def _paused_until_reset(self) -> int:
+        """Hold the launch while the brake is engaged, listening for a reset.
+
+        Exiting here used to be the behaviour, and it is what made the incident
+        hard to recover from: an auto-healer restarts the container, the next
+        process reads the same persisted lock and exits again, and every restart
+        is one more failure with no way to reach the supervisor that owns the
+        lock. Staying up costs nothing (no game process, no Steam calls), keeps
+        ``conand status``/``doctor``/``diagnostics`` useful, and lets
+        ``conand crash-brake reset`` be answered by the process that actually
+        holds the brake.
+        """
+        self._enter(State.DEGRADED, "crash loop; automation stopped")
+        self.log.warn(
+            "the container stays up and keeps listening for a reset request",
+            recovery="conand crash-brake reset",
+            hint="no game process will be started until an operator clears the brake",
+        )
+        while not self.stop_requested:
+            self._consume_request(self.timing.wall())
+            if self.child is not None and self.child.alive():
+                # The operator reset the brake and the verified install started.
+                self.log.info("resuming supervision after the operator reset")
+                self._supervise()
+                return self._finish_stop()
+            self.progress.tick()
+            self.game_log.report()
+            self._write_state()
+            self.timing.sleep(self.tick_seconds)
+        self.log.info("stopped while waiting for an operator reset")
+        return 0
 
     def _log_environment(self) -> None:
         free = free_gb(self.paths.root)
@@ -1204,8 +1394,17 @@ class Daemon:
         request_id = str(data.get("request_id") or "")
         if not request_id or request_id == self.last_request_id:
             return
-        self.last_request_id = request_id
         action = str(data.get("action") or "restart")
+        if action == "crash-brake-reset":
+            # This action is *not* deduplicated by last_request_id: a second
+            # reset after a new crash is legitimate, and coalescing is by
+            # request id inside _reset_crash_brake.
+            if request_id in self._handled_requests:
+                return
+            reason = str(data.get("reason") or "").strip()[:200] or "operator reset"
+            self._reset_crash_brake(request_id, reason)
+            return
+        self.last_request_id = request_id
         if action == "cancel":
             if self.plan is not None and self.plan.active and self.plan.state != PLAN_EXECUTING:
                 self.plan.mark_cancelled("cancelled by operator request")
@@ -1327,6 +1526,7 @@ class Daemon:
             installed = self.steam.installed_build()
             self._enter(State.BOOTSTRAPPING, f"verified install present (build {installed})")
             self._publish(build=installed)
+            self.progress.stage("Game files", f"installed build {installed} unchanged")
             self.log.info("using verified install", build=installed)
             if self.settings.auto_update and not self.stop_requested:
                 self._check_for_update(initial=True)
@@ -1344,6 +1544,7 @@ class Daemon:
                 f"not enough free disk space to install: {free_gb(self.paths.root):.1f}GiB available, "
                 f"{self.settings.disk_min_free_gb:.0f}GiB required",
             )
+        self.progress.stage("Game files", "no verified install | downloading the Legacy branch")
         build = self._resolve_available_build(required=True)
         if build is None:  # pragma: no cover - required=True raises instead
             raise UpdateError("Steam did not report a Legacy build id")
@@ -1458,6 +1659,10 @@ class Daemon:
     def _prepare_mods(self, *, require_ready: bool = False) -> Generation | None:
         selection = self.settings.mods
         if not selection.managed:
+            # Keep the stage counter honest: no managed list means these stages
+            # did not run, and the log says so instead of skipping a number.
+            self.progress.stage("Workshop", "no managed mod list | MOD_IDS unset")
+            self.progress.stage("Mod generation", "not managed | existing modlist preserved")
             return None
         if require_ready and not self._legacy_ready():
             self.log.debug("mods: skipping until the install verifies")
@@ -1471,6 +1676,10 @@ class Daemon:
             reason = self._prepared_rejection(prepared, selection, build)
             if reason is None:
                 self._enter(State.PREPARING_MODS, f"{len(selection.ids)} workshop item(s) (prepared)")
+                self.progress.stage(
+                    "Workshop",
+                    f"{len(selection.ids)} requested | reuse candidate from the check phase",
+                )
                 try:
                     result = self.mod_manager.sync_prepared(selection, prepared)
                 except (ModsError, SteamError) as error:
@@ -1487,6 +1696,7 @@ class Daemon:
             else:
                 self.log.info("mods: discarding the prepared candidate", reason=reason)
                 shutil.rmtree(prepared.staging, ignore_errors=True)
+        self._workshop_stage(selection.ids)
         self._enter(State.PREPARING_MODS, f"{len(selection.ids)} workshop item(s)")
         try:
             result = self.mod_manager.sync_with_plan(selection)
@@ -1496,6 +1706,34 @@ class Daemon:
             raise ModsError(error.message, hint=error.hint) from error
         self._mods_applied(result)
         return result.generation
+
+    def _workshop_stage(self, ids: tuple[int, ...]) -> None:
+        """Stage 3 line plus the per-item batch size.
+
+        ``local content`` is a hint, not a verification: it only says SteamCMD
+        already holds files for that item, which is why the mod pipeline still
+        hashes everything it stages.
+        """
+        total = len(ids)
+        present = 0
+        probe = getattr(self.steam, "workshop_item_present", None)
+        if probe is not None and total:
+            for item in ids:
+                try:
+                    if probe(item, self.paths.root):
+                        present += 1
+                except OSError:  # pragma: no cover - an unreadable cache is not fatal
+                    continue
+        self.progress.expect_items(total, requested=total, order=list(ids), cached=present)
+        if not total:
+            self.progress.stage("Workshop", "no managed Workshop items")
+            return
+        pending = total - present
+        self.progress.stage(
+            "Workshop",
+            f"{total} requested | {present} with local content | {pending} require transfer",
+        )
+
 
     def _prepared_rejection(self, prepared: PreparedMods, selection: ModSelection, build: str | None) -> str | None:
         """Why a retained candidate cannot be used, or ``None`` when it can."""
@@ -1616,6 +1854,19 @@ class Daemon:
         self._publish(
             generation=result.generation.generation_id,
             mods_state=read_mods_state(self.paths),
+        )
+        requested = self.progress.requested or len(self.progress.item_order)
+        if requested:
+            self.progress.workshop_summary(
+                resolved=requested - len(result.skipped),
+                total=requested,
+                cached=self.progress.cached,
+                failed=len(result.skipped),
+            )
+        self.progress.stage(
+            "Mod generation",
+            f"verified | activated | {len(result.generation.files)} pak(s) | generation "
+            f"{result.generation.generation_id}",
         )
         if plan is not None and plan.has_changes:
             self.log.info(
@@ -1738,12 +1989,20 @@ class Daemon:
             self.log.warn("refusing to launch a second game process")
             return
         self._enter(State.STARTING, "launching game server")
+        self.progress.stage("Wine / UE4", "preparing display")
+        self.game_log.reset()
         self._ensure_display()
         self.paths.wine.mkdir(parents=True, exist_ok=True)
         self.paths.exe.parent.mkdir(parents=True, exist_ok=True)
         argv = self._game_command()
         self.log.info("launching", argv=" ".join(argv[:2]) + " …", port=self.config_result.game_port)
-        self.child = Child(argv, self._game_environment(), self.paths.root, self.log)
+        self.child = Child(
+            argv,
+            self._game_environment(),
+            self.paths.root,
+            self.log,
+            classifier=self.game_log,
+        )
         try:
             self.child.start()
         except FileNotFoundError:
@@ -1758,6 +2017,10 @@ class Daemon:
         self._planned_exit = False
         self._save_confirmed = None
         self.log.info("game process started", pid=self.child.pid())
+        self.progress.note(
+            "STARTUP",
+            f"process started (pid {self.child.pid()}) | waiting for game query",
+        )
 
     def _world_signature(self) -> tuple[tuple[str, int, int], ...]:
         saved = self.paths.saved_dir
@@ -1869,7 +2132,13 @@ class Daemon:
 
             if self.child is None:
                 # Automatic restarts were stopped after a crash loop. The
-                # container stays up so the operator can read the log and act.
+                # container stays up so the operator can read the log and act —
+                # and it keeps listening for the operator's reset request,
+                # because "the process that would clear the brake is the one
+                # that stopped handling requests" is precisely the trap the
+                # reset command has to avoid.
+                self._consume_request(self.timing.wall())
+                self.progress.tick()
                 self._write_state()
                 self._record_loop_lag(loop_started)
                 self.timing.sleep(self.tick_seconds)
@@ -1905,6 +2174,9 @@ class Daemon:
 
             self._maintenance_tick()
             self._publish(worker=self.worker.stats())
+            self.progress.tick()
+            self.game_log.report()
+            self._publish(game_log=self.game_log.summary())
             self._write_state()
             self._record_loop_lag(loop_started)
             self.timing.sleep(self.tick_seconds)
@@ -1927,45 +2199,79 @@ class Daemon:
     def _handle_crash(self, exit_code: int) -> bool:
         """Return True when a restart should be attempted."""
         self._publish(health_ok=False, health_error=f"process exited with {exit_code}")
+        signal_name = _signal_name(exit_code)
+        self._publish(
+            last_exit_code=exit_code,
+            last_exit_signal=signal_name,
+            last_exit_at=self.timing.wall(),
+        )
         if exit_code == 0:
             self.log.warn("game process exited cleanly but unexpectedly")
         else:
-            self.log.error("game process exited", code=exit_code)
+            self.log.error("game process exited", code=exit_code, signal=signal_name or "none")
         now = self.timing.now_delay()
-        count, locked = self.brake.record(self.timing.wall())
-        self._publish(crashes=count)
+        report = self._write_crash_report(exit_code, signal_name)
+        count, locked = self.brake.record(
+            self.timing.wall(),
+            exit_code=exit_code,
+            detail=f"{signal_name or exit_code} {report}",
+        )
+        self._publish_brake()
+        self.game_log.report(force=True, reason="the game process exited")
+        self._publish(game_log=self.game_log.summary())
+        window_minutes = int(self.brake.window / 60)
         if locked:
             self.log.error(
                 "crash loop detected; automatic restarts stopped",
                 crashes=count,
-                window_minutes=int(CRASH_WINDOW / 60),
+                window_minutes=window_minutes,
+                crash_report=report,
                 hint="check the game log and the installed mods, then run "
-                "`conand crash-brake reset` (the brake survives container restarts)",
+                "`conand crash-brake reset --resume` (one command; the brake survives "
+                "container restarts, the reset does not need one)",
             )
             self.crash_loop_locked = True
+            self.progress.fail(f"crash loop: {count} crashes in {window_minutes} min")
             self._enter(State.DEGRADED, "crash loop; automation stopped")
             self._notify(
                 "crash-loop",
                 "crash",
                 "Crash loop detected",
-                f"{count} crashes within {int(CRASH_WINDOW / 60)} minutes; automatic restarts "
+                f"{count} crashes within {window_minutes} minutes; automatic restarts "
                 "stopped so the container stays inspectable. The brake is persisted, so an "
-                "external restart will not reset it; run `conand crash-brake reset` after fixing "
-                "the cause.",
+                "external restart will not reset it; run `conand crash-brake reset --resume` "
+                "after fixing the cause.",
                 severity="error",
-                fields=self._common_fields(),
+                fields=self._common_fields(Crash_report=report),
                 dedupe_key=f"crash-brake:{int(now)}",
             )
             return False
 
         delay = min(BACKOFF_MAX, BACKOFF_BASE * (2 ** max(0, count - 1)))
-        self.log.info("restarting after backoff", seconds=int(delay), attempt=count)
+        self.backoff_until = self.timing.wall() + delay
+        self.progress.retry_at = self.backoff_until
+        self.log.info(
+            "restarting after backoff",
+            seconds=int(delay),
+            attempt=count,
+            brake_enabled=self.brake.enabled,
+            next_attempt_at=format_duration(delay),
+        )
         self._enter(State.DEGRADED, f"waiting {int(delay)}s before restart")
         deadline = now + delay
         while self.timing.now_delay() < deadline and not self.stop_requested:
+            # A reset request during the wait must be honoured here too, or the
+            # operator waits out the backoff they just cancelled.
+            self._consume_request(self.timing.wall())
+            self.progress.tick()
             self.timing.sleep(1.0)
         if self.stop_requested:
             return False
+        self.backoff_until = 0.0
+        self.progress.retry_at = None
+        if self.child is not None and self.child.alive():
+            # An operator reset already relaunched the server during the wait.
+            return True
         if not self._can_launch_existing():
             # The journal says files were being written: running the install now
             # could execute a half-updated depot. Refuse loudly and wait for an
@@ -1983,6 +2289,140 @@ class Daemon:
             self.log.error("relaunch failed", reason=error.message)
             self._enter(State.DEGRADED, "relaunch failed")
             return False
+
+    # ------------------------------------------------------------------
+    # crash evidence and operator recovery
+    # ------------------------------------------------------------------
+    def _write_crash_report(self, exit_code: int, signal_name: str | None) -> str:
+        """Write one bounded, redacted crash report. Returns its file name.
+
+        The report is evidence, not a diagnosis: it records what the runtime
+        observed (phase, uptime, exit status, last log lines, cgroup counters,
+        A2S freshness, build and generation) and never claims a cause it cannot
+        prove. Reports are kept when the brake is reset or disabled.
+        """
+        directory = self.paths.state_dir / "crash-reports"
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError as error:  # pragma: no cover - disk full / permissions
+            self.log.warn("cannot create the crash-report directory", reason=str(error))
+            return "no-report"
+        stamp = int(self.timing.wall())
+        name = f"crash-{stamp}-{exit_code}.json"
+        child = self.child
+        recent = list(child.recent) if child is not None else []
+        report = {
+            "schema": 1,
+            "at": self.timing.wall(),
+            "state": self.state.state,
+            "message": self.state.message,
+            "uptime_seconds": round(self.timing.now_delay() - self.started_at, 1)
+            if self.started_at
+            else None,
+            "exit_code": exit_code,
+            "exit_signal": signal_name,
+            "build": self.state.build,
+            "generation": self.state.generation,
+            "game_pid": (child.pid() if child is not None else None),
+            "health": {
+                "ok": self.state.health_ok,
+                "checked_at": self.state.health_checked_at,
+                "error": self.state.health_error,
+                "latency": self.state.health_latency,
+                "players": self.state.players,
+            },
+            "startup": self.progress.snapshot(),
+            "game_log": self.game_log.summary(),
+            "cgroup": _cgroup_memory(),
+            "last_lines": [line[:400] for line in recent[-CRASH_REPORT_LINES:]],
+        }
+        try:
+            from .ini import write_text_atomic
+
+            write_text_atomic(
+                directory / name,
+                json.dumps(report, indent=2, sort_keys=True) + "\n",
+                mode=0o600,
+            )
+        except OSError as error:  # pragma: no cover - best effort evidence
+            self.log.warn("cannot write the crash report", reason=str(error))
+            return "no-report"
+        self._prune_crash_reports(directory)
+        self.log.warn(
+            "crash report written",
+            file=str(directory / name),
+            lines=len(report["last_lines"]),
+        )
+        return name
+
+    def _prune_crash_reports(self, directory: Path) -> None:
+        """Keep the newest CRASH_REPORT_LIMIT reports and nothing older."""
+        try:
+            reports = sorted(
+                (path for path in directory.glob("crash-*.json") if path.is_file()),
+                key=lambda path: path.name,
+            )
+        except OSError:  # pragma: no cover - defensive
+            return
+        for stale in reports[:-CRASH_REPORT_LIMIT]:
+            with contextlib.suppress(OSError):
+                stale.unlink()
+
+    def _reset_crash_brake(self, request_id: str, reason: str) -> str:
+        """Clear the in-memory lockout and the persisted one, then resume once.
+
+        Returns a short outcome string that is recorded in the state file and
+        the brake journal, so ``conand crash-brake reset`` can report what the
+        supervisor actually did instead of claiming a restart it only queued.
+        """
+        if request_id in self._handled_requests:
+            return "duplicate request ignored"
+        self._handled_requests.append(request_id)
+        self._reset_request_id = request_id
+        crashes = len(self.brake.current().crashes)
+        self.log.info(
+            "operator reset requested for the crash-loop brake",
+            request_id=request_id,
+            crashes=crashes,
+            reason=reason,
+        )
+        self.brake.reset(reason or "operator reset", request_id=request_id)
+        self.crash_loop_locked = False
+        self.crashes = []
+        outcome = self._resume_after_reset()
+        self._reset_outcome = outcome
+        self.brake.acknowledge(request_id, outcome=outcome)
+        self._publish_brake()
+        self._write_state(force=True)
+        self.log.info("crash-brake reset handled", request_id=request_id, outcome=outcome)
+        self._notify(
+            "crash-brake-reset",
+            "crash",
+            "Crash brake reset",
+            f"An operator cleared the crash-loop brake. Outcome: {outcome}.",
+            severity="info",
+            fields=self._common_fields(Crashes=str(crashes)),
+            dedupe_key=f"brake-reset:{request_id}",
+        )
+        return outcome
+
+    def _resume_after_reset(self) -> str:
+        """Launch the verified game exactly once, or explain why not."""
+        if self.stop_requested:
+            return "not resumed: a shutdown is in progress"
+        if self.plan is not None and self.plan.active and self.plan.state == PLAN_EXECUTING:
+            return "not resumed: maintenance is executing"
+        if self.child is not None and self.child.alive():
+            # The point of the command is to clear the brake, not to bounce a
+            # healthy server.
+            return "brake cleared; the game was already running and was not restarted"
+        if not self._can_launch_existing():
+            return "not resumed: the install is not verified (run `conand update --force`)"
+        try:
+            self._launch()
+        except ProcessError as error:
+            return f"not resumed: launch failed ({error.message})"
+        return "accepted: the game is starting"
 
     def _health_check(self) -> None:
         assert self.child is not None
@@ -2030,6 +2470,14 @@ class Daemon:
                 map=info.map_name,
                 name=info.name,
             )
+            self.game_log.report(force=True, reason="server answered its query port")
+            self._publish(game_log=self.game_log.summary())
+            self.progress.finish(
+                "Ready",
+                f"A2S answered | {info.players}/{info.max_players} players | total elapsed "
+                f"{format_duration(self.progress.elapsed)}",
+            )
+            self._publish(startup=self.progress.snapshot())
             self._enter(State.READY, "query port answered")
             self._notify(
                 "server-ready",
@@ -2369,6 +2817,54 @@ class Daemon:
 # --------------------------------------------------------------------------
 # read-only helpers used by the CLI
 # --------------------------------------------------------------------------
+# --------------------------------------------------------------------------
+# small helpers used by the crash path
+# --------------------------------------------------------------------------
+def _signal_name(exit_code: int) -> str | None:
+    """Name the signal behind a negative wait status, if there is one."""
+    if exit_code is None or exit_code >= 0:
+        return None
+    number = -exit_code
+    try:
+        return signal.Signals(number).name
+    except ValueError:  # pragma: no cover - unknown signal number
+        return f"SIG{number}"
+
+
+def _cgroup_memory() -> dict[str, Any] | None:
+    """Read the container's memory counters when they are observable.
+
+    Also reports the cgroup's own ``oom_kill`` counter. It is *not* an answer to
+    "why did it die": a non-zero value is evidence of a kill, a zero value is
+    not evidence of the absence of memory pressure, and no reading here can
+    attribute a crash to memory.
+    """
+    root = Path("/sys/fs/cgroup")
+    report: dict[str, Any] = {"source": str(root)}
+    try:
+        peak = (root / "memory.peak").read_text(encoding="utf-8").strip()
+        report["peak_bytes"] = int(peak)
+    except (OSError, ValueError):
+        report["peak_bytes"] = None
+    try:
+        current = (root / "memory.current").read_text(encoding="utf-8").strip()
+        report["current_bytes"] = int(current)
+    except (OSError, ValueError):
+        report["current_bytes"] = None
+    events: dict[str, int] = {}
+    try:
+        for line in (root / "memory.events").read_text(encoding="utf-8").splitlines():
+            key, _, value = line.partition(" ")
+            if key and value.strip().isdigit():
+                events[key] = int(value.strip())
+    except OSError:
+        events = {}
+    report["events"] = events or None
+    if not report["peak_bytes"] and not report["current_bytes"] and not events:
+        return None
+    return report
+
+
 def read_state(paths: Paths) -> RuntimeState | None:
     try:
         data = json.loads(paths.state_file.read_text(encoding="utf-8"))

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import time
+
 from conftest import create_install, install_fake_game
 from test_daemon import Querier, build_daemon, start, stop, wait_for
 
@@ -34,27 +37,36 @@ class FakeUploader:
 def test_crash_brake_survives_an_external_restart(paths: Paths, make_settings, log, fake_steam, monkeypatch):
     create_install(paths, "100")
     install_fake_game(paths.root.parent, monkeypatch, paths.saved_dir / "game.db", mode="crash")
-    monkeypatch.setattr(daemon_module, "MAX_CRASHES", 2)
     monkeypatch.setattr(daemon_module, "BACKOFF_BASE", 0.01)
     monkeypatch.setattr(daemon_module, "BACKOFF_MAX", 0.02)
+    settings = make_settings(crash_brake_max_crashes=2)
 
-    first = build_daemon(paths, make_settings(), log, fake_steam)
+    first = build_daemon(paths, settings, log, fake_steam)
     thread = start(first)
     wait_for(paths, lambda value: value.state == State.DEGRADED.value and "crash loop" in value.message)
     stop(first, thread)
     assert paths.crash_state.is_file()
 
-    # An external restarter would start a new process here. It must not launch.
-    second = Daemon(make_settings(), paths, log, steam=fake_steam, querier=Querier())
-    assert second.serve() == 0
-    state = read_state(paths)
-    assert state is not None and state.state == State.DEGRADED.value
+    # An external restarter starts a new process. It must not launch the game,
+    # and it must stay reachable so an operator can clear the brake without
+    # recreating the container again.
+    second = Daemon(settings, paths, log, steam=fake_steam, querier=Querier())
+    restart_thread = start(second)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and second.state.state != State.DEGRADED.value:
+        time.sleep(0.02)
+    assert second.state.state == State.DEGRADED.value
     assert second.child is None
+    state = read_state(paths)
+    assert state is not None and state.brake is not None and state.brake["locked"] is True
     assert "crash-loop brake is engaged" in log.stream.getvalue()
+    # The persisted lock is still there: the restart did not reset it.
+    assert json.loads(paths.crash_state.read_text(encoding="utf-8"))["locked"] is True
+    stop(second, restart_thread)
 
     # An operator resets it explicitly; the next start is allowed again.
     second.brake.reset("test")
-    third = build_daemon(paths, make_settings(), log, fake_steam)
+    third = build_daemon(paths, settings, log, fake_steam)
     thread = start(third)
     wait_for(paths, lambda value: value.crashes >= 1, timeout=15)
     stop(third, thread)

@@ -55,6 +55,48 @@ world-load phase. These are the published-image reference numbers, not a
 before/after pair for this pass's code — see
 [the pass evidence log](development/speed-stability-evidence.md).
 
+## Startup visibility (what changed, and what it costs)
+
+A 49-item Legacy pack with no progress output is indistinguishable from a hang,
+which is what made the owner's incident hard to read. Two things changed:
+
+* **SteamCMD output is streamed** instead of captured with `communicate()`.
+  Pipes are drained continuously, so a chatty child can never block on a full
+  pipe, and the read loop is where the progress parsing happens — no extra
+  thread, no extra process.
+* **Progress is reported from the counters SteamCMD prints** (`progress: x (a /
+  b)`, `Downloading item N`, `Success. Downloaded item N`) and rate limited to
+  one line per 10 % step or per 15 s, plus a heartbeat every ~12 s of silence.
+
+The cost is bounded and measured on the dev host (`tests/unit/test_streaming.py`,
+`tests/unit/test_progress.py`):
+
+| Property | Bound | How it is enforced |
+| --- | --- | --- |
+| Memory per captured stream | 8 MiB capture ceiling, plus a 200-line tail | `run_command_stream(max_capture_bytes=…)`; truncation is explicit (`StreamResult.truncated`) |
+| Longest single line | 8 KiB, then the record is truncated and the rest discarded | `_LineSplitter` |
+| Log lines from a transfer | ≤ 1 per 10 % step, ≤ 1 per 15 s | `StartupProgress.steam()` throttles |
+| Heartbeat rate | 1 per 12 s of silence | `StartupProgress.tick()` |
+| Extra processes / threads | 0 | the pump runs in the supervising thread |
+
+`app_info` keeps its old *contract* (full text, or an error) but reads the text
+from the stream: if the capture is truncated it fails closed rather than parsing
+partial metadata as "no build id". Depot updates stream with capture disabled —
+only the tail is kept for diagnostics — so a long validate pass costs no
+retained memory.
+
+Startup stage boundaries are the same phases the runtime always had; the change
+is that each one is printed when it starts, with the previous stage's duration.
+No stage ever claims a verification that has not happened: the mod-generation
+line is printed after the paks are hashed.
+
+### Startup phase costs (native, published image)
+
+The native reference in the section above still applies unchanged — this pass
+adds no work to a warm start. Cold start phases are dominated by SteamCMD
+(48 s branch resolution and app info, 86 s depot install and verify on
+`server2`), which is exactly where the new progress lines appear.
+
 ## Mod sync work counts
 
 Mod-sync cost is pinned by operation counters (content-hash passes, byte copies,

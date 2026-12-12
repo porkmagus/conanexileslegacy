@@ -34,6 +34,7 @@ from .errors import ModsError, SteamError
 from .ini import write_text_atomic
 from .log import Logger
 from .paths import Paths
+from .progress import StartupProgress
 from .steam import SteamClient
 
 MANIFEST_SCHEMA = 1
@@ -448,6 +449,7 @@ class ModManager:
         log: Logger,
         *,
         download_lock: threading.Lock | None = None,
+        progress: StartupProgress | None = None,
     ) -> None:
         self.settings = settings
         self.paths = paths
@@ -456,6 +458,9 @@ class ModManager:
         # Shared with the daemon's update path: SteamCMD invocations share state
         # and must never run concurrently, even from the background worker.
         self._download_lock = download_lock
+        # Optional live progress. The Steam client reports per-item events
+        # through its own reporter; this is only used for phase-level lines.
+        self.progress = progress
 
     def download_only(self, ids: tuple[int, ...], staging: Path) -> None:
         """Run one Workshop download under the shared SteamCMD lock."""

@@ -32,7 +32,10 @@ jobs:
         run: python -m pip install --disable-pip-version-check ruff pyyaml
 
       - name: Ruff
-        run: ruff check src tests
+        run: ruff check src tests tools
+
+      - name: Compose settings contract
+        run: python3 tools/check_compose_settings.py
 
       - name: Python compiles
         run: python -m compileall -q src/cond
@@ -446,19 +449,42 @@ jobs:
       - name: Build locally
         run: docker build --platform linux/amd64 -t conanexileslegacy:local ./src
 
-      - name: A missing admin password stops the container before anything runs
+      - name: A missing admin password stops the deployment before anything runs
         run: |
           set -euo pipefail
+          # 1. The canonical file declares ADMIN_PASSWORD as required, so Compose
+          #    refuses to render the stack at all — earlier than any container.
           cp .env.example .env
           echo "ADMIN_PASSWORD=" > .env
           set +e
+          docker compose -f docker-compose.yml -f docker-compose.build.yml config > render.log 2>&1
+          render_status=$?
+          set -e
+          cat render.log
+          if [[ "$render_status" -eq 0 ]]; then
+            echo "the stack rendered without an admin password"
+            exit 1
+          fi
+          grep -q "ADMIN_PASSWORD" render.log
+
+      - name: The runtime refuses an empty password when one is supplied
+        run: |
+          set -euo pipefail
+          # 2. Compose only guards the interpolation. If a value arrives some
+          #    other way (an overlay, an env_file, `docker exec -e`), the runtime
+          #    itself must still refuse to start.
+          cp .env.example .env
+          sed -i 's/^ADMIN_PASSWORD=.*/ADMIN_PASSWORD=ci-password-1/' .env
+          printf 'services:\n  conan:\n    environment:\n      ADMIN_PASSWORD: ""\n' > .envfile-legacy.test.yml
+          set +e
           docker compose -f docker-compose.yml -f docker-compose.build.yml \
-            run --rm --no-deps conan config > run.log 2>&1
+            -f .envfile-legacy.test.yml run --rm --no-deps conan config > run.log 2>&1
           status=$?
           set -e
+          rm -f .envfile-legacy.test.yml
           cat run.log
           if [[ "$status" -eq 0 ]]; then
-            echo "conand config succeeded without an admin password"
+            echo "conand config succeeded with an empty admin password"
             exit 1
           fi
           grep -q "ADMIN_PASSWORD is required" run.log

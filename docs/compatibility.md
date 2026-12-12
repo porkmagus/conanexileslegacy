@@ -81,6 +81,50 @@ Additive by default; one observable behaviour change is flagged below.
   consumers charting player counts will now see gaps rather than a frozen
   number.
 
+## Compatibility notes — startup UX, crash recovery and one-file deployment (unreleased)
+
+Additive unless flagged. Two behaviour changes are deliberate and listed here.
+
+* **Compose: `env_file` is gone from the canonical file.** `docker-compose.yml`
+  is now self-contained and needs no `.env`. An existing `.env` keeps working
+  (Compose still auto-loads it for interpolation), and every variable it sets is
+  still honoured — the file simply no longer *requires* one. Project name,
+  service name, the three named volumes, ports, `stop_grace_period`,
+  `security_opt` and logging rotation are unchanged, so an existing stack keeps
+  its volumes and its world.
+* **New env vars** `CRASH_BRAKE_ENABLED` (default `true`),
+  `CRASH_BRAKE_MAX_CRASHES` (default `5`) and `CRASH_BRAKE_WINDOW_SECONDS`
+  (default `1800`). The defaults reproduce the previous hardcoded policy exactly:
+  an installation that sets none of them behaves as before.
+* **Behaviour change — a braked runtime no longer exits.** It used to return from
+  `serve()`, which meant the container exited and an auto-healer restarted it
+  into the same persisted lock. It now stays up in `degraded` with no game
+  process (status, doctor, diagnostics and the log keep working) and waits for
+  `conand crash-brake reset`. Health reporting is unchanged: `degraded` is still
+  unhealthy, so nothing that watched health sees a false positive.
+* **Behaviour change — `conand crash-brake reset` acts on the live supervisor.**
+  Previously it only edited the persisted file, so a running supervisor kept its
+  in-memory lockout until the container was recreated. It now queues one request
+  through the existing `0600` request file, waits for an acknowledgment and
+  prints the supervisor's outcome. `--offline` restores the old file-only
+  behaviour; the JSON output gained fields and kept `reset: true`.
+* **Status keys: additive only.** New `startup`, `brake`, `game_log`,
+  `last_game_pid`, `last_exit_code`, `last_exit_signal` and `last_exit_at`
+  fields. `crashes` keeps its meaning. Nothing was removed or renamed.
+* **`game_pid` is now cleared when the process exits**, and the last identity
+  moves to `last_game_pid`. A dead server can no longer look live; consumers
+  that read `game_pid` as "the current server" see `null` instead of a stale
+  number — which is what the field always meant.
+* **Crash-state file schema 1 → 2** (additive: `history`, `resets`,
+  `last_reset_at`, policy echo). Schema 1 files load unchanged; there is no
+  migration step.
+* **Log format: new lines, no removed ones.** `[STARTUP n/6]`, `[WORKSHOP i/N]`,
+  `[STEAM]`, `[HEARTBEAT]` are added at INFO. Existing lines, levels and the
+  `state:` / `launching` / `server is ready` messages are unchanged. Game output
+  is still passed through verbatim; the new classifier only *summarises* it.
+* **No volume, port, image or CLI-command changes.** No new mandatory volume, no
+  new published port, no second process, no new external service.
+
 ## What must be proven on a native host
 
 1. Fresh install + first boot + A2S `ready`.

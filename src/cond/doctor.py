@@ -473,29 +473,52 @@ def _check_metrics(report: Report, settings: Settings, *, online: bool) -> None:
 
 
 def _check_crash_brake(report: Report, settings: Settings, paths: Paths) -> None:
-    from . import daemon as daemon_module
-
+    # Read the same policy the daemon and the CLI use, so `doctor` never reports
+    # a window or a threshold that is not in force.
     brake = CrashBrake(
         paths.crash_state,
         _quiet_log(),
-        window=daemon_module.CRASH_WINDOW,
-        max_crashes=daemon_module.MAX_CRASHES,
+        window=float(settings.crash_brake_window_seconds),
+        max_crashes=int(settings.crash_brake_max_crashes),
+        enabled=bool(settings.crash_brake_enabled),
     )
     state = brake.status()
+    policy = f"{brake.max_crashes} crashes / {int(brake.window / 60)} min"
+    if not brake.enabled:
+        detail = f"disabled by configuration ({policy}); {len(state.crashes)} recorded crash(es)"
+        if state.history:
+            detail += f", {len(state.history)} in history"
+        report.add(
+            Check(
+                "crash-brake",
+                "Crash-loop brake",
+                WARN,
+                detail,
+                "CRASH_BRAKE_ENABLED=false: automatic relaunches continue with bounded backoff",
+            )
+        )
+        return
     if state.locked:
         report.add(
             Check(
                 "crash-brake",
                 "Crash-loop brake",
                 FAIL,
-                f"engaged: {state.reason or 'repeated crashes'}",
+                f"engaged: {state.reason or 'repeated crashes'} ({policy})",
                 "fix the cause, then run `conand crash-brake reset`",
             )
         )
     elif state.crashes:
-        report.add(Check("crash-brake", "Crash-loop brake", WARN, f"{len(state.crashes)} crash(es) in the current window"))
+        report.add(
+            Check(
+                "crash-brake",
+                "Crash-loop brake",
+                WARN,
+                f"{len(state.crashes)} crash(es) in the current window ({policy})",
+            )
+        )
     else:
-        report.add(Check("crash-brake", "Crash-loop brake", PASS, "not engaged"))
+        report.add(Check("crash-brake", "Crash-loop brake", PASS, f"not engaged ({policy})"))
 
 
 def _check_runtime_lock(report: Report, paths: Paths) -> None:

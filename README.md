@@ -65,8 +65,11 @@ this, add `ADMIN_PASSWORD` under **Environment variables**, deploy.
 # Conan Exiles Legacy — paste-ready Portainer stack (Docker Standalone only).
 # Setup steps are in the README, under "Portainer".
 #
-# `latest` is the moving release tag. Pin a version tag such as :1.2.0 for a
+# `latest` is the moving release tag. Pin a version tag such as :1.3.0 for a
 # reproducible deployment, or keep :latest to follow releases automatically.
+#
+# Everything here is optional except ADMIN_PASSWORD. Edit values directly in
+# this file; Portainer's "Environment variables" panel also works for any name.
 #
 # Do not publish port 25575 unless you have enabled RCON with a strong password
 # and restricted it to a private network.
@@ -86,6 +89,17 @@ services:
       GAME_PORT: "7777"
       PINGER_PORT: "7778"
       QUERY_PORT: "27015"
+      # Crash recovery. Keep the brake on unless nothing else watches the
+      # container: it persists across restarts, and one command clears it —
+      #   docker exec -it <container> conand crash-brake reset
+      CRASH_BRAKE_ENABLED: "true"
+      CRASH_BRAKE_MAX_CRASHES: "5"
+      CRASH_BRAKE_WINDOW_SECONDS: "1800"
+      # Unattended hosting instead: keep retrying with a bounded backoff.
+      # CRASH_BRAKE_ENABLED: "false"
+      # Commented on purpose: an absent MOD_IDS preserves the volume's modlist,
+      # while an empty one removes it.
+      # MOD_IDS: "901911361"
     ports:
       - "7777:7777/udp"
       - "7778:7778/udp"
@@ -112,16 +126,75 @@ stack's environment or put it on that line before deploying, and never commit it
 ```bash
 git clone https://github.com/porkmagus/conanexileslegacy.git
 cd conanexileslegacy
-cp .env.example .env       # set ADMIN_PASSWORD, TZ, SERVER_NAME
+# edit ADMIN_PASSWORD in docker-compose.yml — nothing else is required
 docker compose up -d
 docker compose logs -f conan
 ```
 
-That pulls `:latest`. To pin, use `image: ghcr.io/porkmagus/conanexileslegacy:1.2.0`.
+That pulls `:latest`. To pin, use `image: ghcr.io/porkmagus/conanexileslegacy:1.3.0`.
 To build from source: `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
+
+[`docker-compose.yml`](docker-compose.yml) is the whole deployment: one
+self-contained file, every supported setting in it, **no `.env` required**.
+An `.env` file still works if you already have one — it just is not needed.
+Whatever you do not set keeps its documented default.
 
 `ready` means the game answered its Steam query port (A2S), not merely that a
 Wine process exists.
+
+### What startup looks like
+
+Startup is six named stages, printed as it happens, so a slow download never
+looks like a hang. Shape of the container log (illustrative — your ids, counts
+and timings will differ):
+
+```text
+[STARTUP 1/6] Preflight | permissions OK | 41.2GiB free | verified Legacy build 24269196
+[STARTUP 2/6] Game files | installed build 24269196 unchanged | 2.1s
+[STARTUP 3/6] Workshop | 49 requested | 48 with local content | 1 require transfer | 0.3s
+[WORKSHOP 12/49] Mod 111111111 | cached and verified
+[STEAM] batch running | 49 item(s) requested
+[WORKSHOP 33/49] Mod 901911361 | downloading
+[WORKSHOP 33/49] Mod 901911361 | downloaded
+[HEARTBEAT] stage=Workshop | elapsed=00:41 | stage_elapsed=00:39 | items=33/49 | last_activity='steam: batch running'
+[WORKSHOP] 49/49 resolved | 48 already local (no transfer) | 1 transferred | 0 failed
+[STARTUP 4/6] Mod generation | verified | activated | 49 pak(s) | generation 7d55d724317c | 0.8s
+[STARTUP 5/6] Wine / UE4 | preparing display | 0.2s
+[STARTUP] process started (pid 2266) | waiting for game query
+[STARTUP 6/6] Ready | A2S answered | 0/20 players | total elapsed 01:32
+```
+
+Rules the log follows, so you can trust it:
+
+* a percentage or a byte count only appears when SteamCMD printed the counters
+  behind it; otherwise the line says `batch running`;
+* a silent process gets a heartbeat every ~12 s — silence is reported, not
+  diagnosed as death;
+* a stage line never claims a verification that has not happened yet: the mod
+  generation line is printed after the paks are hashed, not before.
+
+`conand status` reports the same state, for the same reason, and stays readable
+while the container is still installing:
+
+```text
+startup    stage Workshop (3/6)  items 33/49  elapsed 41s  last='steam: batch running'
+```
+
+### When the server crash-loops
+
+Five crashes inside thirty minutes stop the automatic relaunches and keep the
+container up, inspectable, with the reason in `conand status`. One command
+brings it back without recreating the container:
+
+```bash
+docker exec -it <container> conand crash-brake reset
+```
+
+It clears the in-memory and persisted lock and starts the verified game once —
+or tells you why it did not. Prefer endless retries? Set
+`CRASH_BRAKE_ENABLED: "false"` in the stack; the retries are still rate-limited,
+and a broken install still stops instead of launching. Details:
+[docs/configuration.md#crash-recovery](docs/configuration.md#crash-recovery).
 
 ### Requirements
 
@@ -164,6 +237,7 @@ No Redis, no supervisor, no web panel, no external database.
 | `MOD_IDS` / `MOD_COLLECTION_ID` | unset | Ordered list or public collection; see [Mods](#mods) |
 | `RESTART_SCHEDULE` / `MAINTENANCE_PLAYER_POLICY` | unset / `immediate` | Restart times and player policy |
 | `BACKUP_ENABLED` / `BACKUP_INTERVAL` / `BACKUP_RETENTION` | `true` / `21600` / `7` | Every 6 h, keep 7 |
+| `CRASH_BRAKE_ENABLED` / `CRASH_BRAKE_MAX_CRASHES` / `CRASH_BRAKE_WINDOW_SECONDS` | `true` / `5` / `1800` | Crash-loop brake and its threshold |
 
 Two rules explain the rest. **Unset is not empty**: a variable you leave out
 never touches the INI files, so hand edits survive (`MOD_IDS=` explicitly clears

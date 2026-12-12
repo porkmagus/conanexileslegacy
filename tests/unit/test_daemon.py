@@ -656,11 +656,13 @@ def test_failed_query_reports_unknown_players_not_stale_counts(prepared, make_se
 
 
 class _StubChild:
-    def __init__(self, argv, env, cwd, log) -> None:
+    def __init__(self, argv, env, cwd, log, *, classifier=None) -> None:
         self.argv = argv
         self.env = env
         self.cwd = cwd
         self.log = log
+        self.classifier = classifier
+        self.recent: list[str] = []
         self.marker_seen = False
 
     def start(self) -> None:
