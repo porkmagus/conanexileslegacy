@@ -34,6 +34,81 @@ version when one is reachable.
 from this harness must not be quoted as "backup size of a real server". Use it
 for relative comparisons, not absolute predictions.
 
+## Machine-readable report schema
+
+`tools/bench-schema.json` (committed) is the JSON Schema for benchmark reports
+(report schema version 1). `tools/bench.py` emits a `report` object inside the
+payload written by `--json-out`; the legacy payload shape, `stats()` dict and
+exit codes are unchanged. The report records exactly what was measured:
+
+| Block | Content |
+| --- | --- |
+| `provenance` | repo commit, dirty flag, image ref and digest (`null` when unknown) |
+| `host` | platform, machine, Python, CPU model/cores, kernel, memory, filesystem, container runtime |
+| `workload` | synthetic fixture definition: world bytes, mod count/bytes, phases, parameters (incl. the trials *requested*) |
+| `feature_flags` | CLI knobs plus an allowlist of non-secret env vars — never a full env dump |
+| `cache_state` | `cold` / `warm` / `unknown`, declared via `--cache-state` (default `unknown`) |
+| `trials` | one raw record per repetition: phase, series, value, unit, exact command |
+| `summary` | per (phase, series): repetitions, median, min, max, stdev, raw samples |
+| `comparison` | named baseline plus per-series and overall verdict |
+| `scope` | what the report does **not** cover (game performance is out of scope) |
+
+Unknown-value semantics: JSON `null` means "not measured or not knowable here"
+and is never a measurement of zero. A percentile key that would not be
+justified is *absent*, not null. `cache_state: "unknown"` must never be treated
+as `cold`. `generated_at` stamps the run and the comparison embeds the
+baseline's `generated_at`, so a stale baseline is visible in the data itself.
+
+### Sample-count policy
+
+* **`p95` only at ≥ 20 repetitions; `p99` only at ≥ 100.** Below the threshold
+  the keys are absent — an unjustified percentile on a handful of samples
+  invites CI comparisons of noise. Dashboards must treat a missing key as "not
+  justified", not zero.
+* `stdev` is `null` below 2 samples.
+* A verdict is `insufficient-data` unless each compared series has ≥ 3
+  repetitions on both sides (`MIN_COMPARABLE_SAMPLES`), or the series is absent
+  on one side.
+
+## Comparing two runs
+
+```sh
+# 1) capture the baseline once, on the same host you will compare on
+tools/bench.py --label v1.3.0 --json-out baseline.json
+# 2) run the candidate against it
+tools/bench.py --baseline baseline.json --baseline-name v1.3.0 \
+  --cache-state warm --json-out candidate.json
+# 3) self-check a report against the schema contract (exit 0 valid, 1 invalid)
+tools/bench.py --validate-report candidate.json
+```
+
+Verdicts are `better` / `same` / `worse` / `insufficient-data`, computed per
+(phase, series) from the relative delta of medians against a margin of
+`max(5%, pooled relative standard error of the medians, capped at 50%)`; the
+overall verdict is the worst decided series. The margins are deliberately
+conservative, so a real 3–4% regression may verdict `same` on shared hardware
+— read the per-series `relative_delta` when you need a finer answer.
+
+## Methodology rules
+
+1. **Same host only.** Compare runs from one machine, kernel and filesystem.
+   macOS arm64 dev-host numbers are comparative-only and must never be compared
+   against native `linux/amd64` numbers — different CPU, kernel, filesystem and
+   syscall profile. The `host`/`provenance` blocks exist to police exactly this.
+2. **Alternate A/B pairs.** Interleave baseline and candidate runs (A B A B …,
+   minimum 5 pairs), never all-A-then-all-B, so thermal drift, background load
+   and cache warming bias both sides equally.
+3. **Label cache state.** Declare `--cache-state cold|warm|unknown` on every run
+   and only compare like with like. `cold` requires a reboot or purge-level
+   cache eviction to guarantee; if you cannot guarantee it, use `warm` or
+   `unknown` and say so.
+4. **Provenance hygiene.** Run from a clean worktree (`provenance.repo_dirty`
+   must be false for publication-grade numbers) and set `CONAND_IMAGE_DIGEST`
+   when benchmarking a built image so the digest lands in the report.
+5. **Scope discipline.** Only the synthetic phases may be compared this way.
+   Game frame rate, join times and Wine overhead are native gates; no synthetic
+   verdict may be quoted as a game-performance claim.
+
 ## Soak harness
 
 ```sh
@@ -47,7 +122,16 @@ extra JSON, for example `docker stats` for the container. The summary reports
 the state histogram, the ready fraction, player min/median/max and the number of
 failed samples.
 
-It never starts, stops or reconfigures anything: point it at a disposable stack.
+`--report-out` writes a machine-readable soak report (schema 2): ready fraction
+excluding *and* including declared planned downtime (`--plan` windows, 24 h
+minimum enforced), crash/memory/cycle/duration fields and a teardown record.
+`--teardown-cmd` tears the stack down at the end and fails the run (exit 2) if
+the teardown breaks; `--record-event` logs restart/backup cycles into the same
+JSONL. `tools/soak.py --emit-runbook DIR` writes the executable owner runbook
+plus a plan template for the 24 h minimum / 72 h preferred native soak.
+
+It never starts or reconfigures a stack: point it at a disposable one (the
+optional `--teardown-cmd` is a command you supply, run once at the end).
 A native soak of **24 h minimum, 72 h preferred** is an owner gate; the harness
 is what makes that gate reproducible. If no host is available, record it as not
 run rather than inferring stability from a short run.

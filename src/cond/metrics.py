@@ -384,7 +384,7 @@ def collect(
                 if isinstance(plan.get(key), list)
             )
 
-    backups = _backup_summary(paths)
+    backups = _backup_summary(paths, state)
 
     disks: dict[str, Mapping[str, int]] = {}
     for name, path in (("data", paths.root), ("wine", paths.wine), ("backups", paths.backups)):
@@ -431,8 +431,12 @@ def collect(
     )
 
 
-def _backup_summary(paths: Paths) -> dict[str, Any]:
-    """Cheap directory listing (no hashing, no recursion)."""
+def _backup_summary(paths: Paths, state: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Cheap directory listing (no hashing, no recursion).
+
+    ``state`` is the already-read runtime state; passing it in keeps one scrape
+    to a single state-file read. Callers that have none may omit it.
+    """
     from .backup import ARCHIVE_RE
 
     summary: dict[str, Any] = {"count": 0, "bytes": 0, "last_at": None, "last_ok": None, "last_bytes": None, "last_duration": None}
@@ -456,7 +460,8 @@ def _backup_summary(paths: Paths) -> dict[str, Any]:
         summary["last_at"] = newest[0]
         summary["last_bytes"] = newest[1].stat().st_size
         summary["last_ok"] = True
-    state = _read_json(paths.state_file) or {}
+    if state is None:
+        state = _read_json(paths.state_file) or {}
     if isinstance(state.get("last_backup_at"), (int, float)):
         summary["last_at"] = float(state["last_backup_at"])
         if state.get("last_backup_ok") is not None:
@@ -538,7 +543,9 @@ class _Collector:
             family.add_metric([s.build, s.version], 1.0)
             yield family
         if s.maintenance_state:
-            family = self.Gauge("conand_maintenance_active", "1 when a maintenance plan is active.", [])
+            # labels=[] must not be passed positionally: the third positional
+            # argument is the VALUE, and a list there kills the whole scrape.
+            family = self.Gauge("conand_maintenance_active", "1 when a maintenance plan is active.")
             family.add_metric([], 0.0 if s.maintenance_state in ("done", "skipped", "failed", "cancelled") else 1.0)
             yield family
         if s.disks:

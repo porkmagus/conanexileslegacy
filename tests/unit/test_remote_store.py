@@ -335,6 +335,31 @@ def test_download_checksum_mismatch_leaves_nothing_behind(tmp_path):
     assert not target.exists()
 
 
+def test_a_dropped_transfer_is_wrapped_and_leaves_no_partial_file(tmp_path):
+    client = FakeS3Client()
+    store = store_for(client)
+    key = f"servers/alpha/{BACKUP_ID}/a.tar.gz"
+    client.objects[key] = {"data": b"0123456789", "metadata": {}}
+
+    class DroppedBody:
+        def iter_chunks(self, size=1024):
+            yield b"0123"
+            raise OSError("connection reset by peer")
+
+        def close(self):
+            pass
+
+    def broken(**_kwargs):
+        return {"Body": DroppedBody(), "ContentLength": 10}
+
+    client.get_object = broken  # type: ignore[method-assign]
+    target = tmp_path / "download.tar.gz"
+    with pytest.raises(RemoteError, match="download"):
+        store.get_file(key, target, max_bytes=100)
+    assert not target.exists()
+    assert not [entry for entry in tmp_path.iterdir() if entry.name.endswith(".part")]
+
+
 def test_bounded_manifest_read():
     client = FakeS3Client()
     store = store_for(client)

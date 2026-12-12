@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import threading
 import time
 from dataclasses import dataclass
@@ -229,6 +230,127 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+def _file_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    """Race-safe identity of one file's bytes: device, inode, size and both clocks.
+
+    Size and mtime alone are not identity (they can be restored); ctime moves
+    on every metadata change and cannot be set by an unprivileged process, so
+    a matching tuple is sound evidence that the bytes are the ones hashed.
+    """
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+def _hash_stable(path: Path) -> tuple[str, int]:
+    """Hash a regular file, capturing its identity around the read.
+
+    The digest is only returned when the file's identity did not change while
+    it was read; a moving file is retried once and then refused, so every
+    digest describes stable bytes. Symlinks are never hashed: a link is not
+    bytes this runtime produced and must not reach a generation.
+    """
+    for _attempt in range(2):
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            raise ModsError(f"{path.name} is not a regular file")
+        digest = hashlib.sha256()
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        after = path.lstat()
+        if not stat.S_ISREG(after.st_mode):
+            raise ModsError(f"{path.name} is not a regular file")
+        if _file_identity(info) == _file_identity(after):
+            return digest.hexdigest(), after.st_size
+    raise ModsError(
+        f"{path.name} keeps changing while it is hashed",
+        hint="the active modlist is untouched; retry the sync",
+    )
+
+def _regular_paks(item_dir: Path) -> list[Path]:
+    """Deterministically enumerate real ``.pak`` files under ``item_dir``.
+
+    One traversal, one lstat per entry. Symlinked files and symlinked
+    directories are never followed, so linked entries cannot smuggle outside
+    bytes into a generation.
+    """
+    found: list[Path] = []
+    if not item_dir.is_dir() or item_dir.is_symlink():
+        return found
+    pending = [item_dir]
+    while pending:
+        current = pending.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(Path(entry.path))
+                elif entry.name.lower().endswith(".pak") and entry.is_file(follow_symlinks=False):
+                    found.append(Path(entry.path))
+    found.sort(key=lambda path: str(path.relative_to(item_dir)))
+    return found
+
+def _copy_with_digest(source: Path, tmp: Path) -> str:
+    """One read pass over ``source``: write the copy and its digest together."""
+    digest = hashlib.sha256()
+    with open(source, "rb") as src, open(tmp, "wb") as dst:
+        for chunk in iter(lambda: src.read(1024 * 1024), b""):
+            digest.update(chunk)
+            dst.write(chunk)
+    return digest.hexdigest()
+
+def _verified_target(target: Path, entry: ModFile) -> bool:
+    """True when an existing target is provably the recorded bytes.
+
+    Metadata is never authorisation: only a content hash matching the digest
+    taken from freshly staged bytes may reuse a file in place. Anything else —
+    missing, wrong size, a symlink, or a same-size modification — is rewritten.
+    """
+    try:
+        info = target.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size != entry.size:
+            return False
+        digest, _size = _hash_stable(target)
+    except FileNotFoundError:
+        return False
+    except ModsError:
+        return False
+    return digest == entry.sha256
+
+def _place_verified(source: Path, target: Path, entry: ModFile) -> None:
+    """Copy ``source`` over ``target``, proving the copied bytes by digest.
+
+    The digest is computed during the copy, so it covers exactly the bytes that
+    land; a mismatch means the staged file changed after it was verified and
+    fails the sync with the previous generation untouched. Staging trees are
+    mutable, so their files are copied, never hardlinked into a generation.
+    """
+    tmp = target.with_name(target.name + ".tmp")
+    try:
+        digest = _copy_with_digest(source, tmp)
+        if digest != entry.sha256:
+            raise ModsError(
+                f"staged bytes for {entry.mod_id}/{entry.relative_path} changed after they were verified",
+                hint="the active modlist is untouched; retry the sync",
+            )
+        os.replace(tmp, target)
+    except OSError as error:
+        tmp.unlink(missing_ok=True)
+        raise ModsError(
+            f"cannot write {entry.mod_id}/{entry.relative_path} into the generation: {error.strerror or error}",
+            hint="check free disk space on the mods volume; the active modlist is untouched",
+        ) from error
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+def _write_text_if_changed(path: Path, body: str, *, mode: int) -> bool:
+    """Atomically write ``body`` unless the file already holds exactly it."""
+    try:
+        if path.is_file() and path.read_text(encoding="utf-8") == body:
+            return False
+    except OSError:
+        pass
+    write_text_atomic(path, body, mode=mode)
+    return True
 
 
 def _item_digest(files: tuple[ModFile, ...]) -> str:
@@ -472,29 +594,34 @@ class ModManager:
         )
 
     def scan_staging(self, ids: tuple[int, ...], staging: Path) -> tuple[tuple[StagedItem, ...], tuple[int, ...]]:
-        """Scan staged paks, returning ``(items, missing_ids)`` without raising."""
+        """Scan staged paks, returning ``(items, missing_ids)`` without raising.
+
+        Each pak is walked once, stat-ed once and hashed once; the digest is
+        taken under an identity check so it describes stable bytes. Entries
+        that are not regular files (symlinks, devices) are not paks and are
+        never staged.
+        """
         content_root = staging / "steamapps" / "workshop" / "content" / "440900"
         items: list[StagedItem] = []
         missing: list[int] = []
         for mod_id in ids:
             item_dir = content_root / str(mod_id)
-            paks = sorted(
-                (path for path in item_dir.rglob("*") if path.is_file() and path.suffix.lower() == ".pak"),
-                key=lambda path: str(path.relative_to(item_dir)),
-            ) if item_dir.is_dir() else []
+            paks = _regular_paks(item_dir)
             if not paks:
                 missing.append(mod_id)
                 continue
-            files = tuple(
-                ModFile(
-                    mod_id=mod_id,
-                    relative_path=str(pak.relative_to(item_dir)),
-                    sha256=sha256_file(pak),
-                    size=pak.stat().st_size,
+            files = []
+            for pak in paks:
+                digest, size = _hash_stable(pak)
+                files.append(
+                    ModFile(
+                        mod_id=mod_id,
+                        relative_path=str(pak.relative_to(item_dir)),
+                        sha256=digest,
+                        size=size,
+                    )
                 )
-                for pak in paks
-            )
-            items.append(StagedItem(mod_id=mod_id, files=files))
+            items.append(StagedItem(mod_id=mod_id, files=tuple(files)))
         return tuple(items), tuple(missing)
 
     # ---- diagnostics -----------------------------------------------------
@@ -681,15 +808,25 @@ class ModManager:
         )
 
     def _materialise(self, items: tuple[StagedItem, ...], staging: Path) -> Generation:
+        """Copy the staged bytes into the content-addressed generation directory.
+
+        An existing target is reused only after its content hash proves it is
+        the recorded bytes; a same-size modification is replaced, never
+        accepted. Copies are digest-verified as they are written, and a
+        generation that is already complete costs no writes at all.
+        """
         files = tuple(entry for item in items for entry in item.files)
         generation_id = _generation_id(items)
         directory = self.paths.gens_dir / generation_id
         directory.mkdir(parents=True, exist_ok=True)
+        parents: set[Path] = set()
         for item in items:
             for entry in item.files:
                 target = directory / str(entry.mod_id) / entry.relative_path
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if target.exists() and target.stat().st_size == entry.size:
+                if target.parent not in parents:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    parents.add(target.parent)
+                if _verified_target(target, entry):
                     continue
                 source = (
                     staging
@@ -700,14 +837,9 @@ class ModManager:
                     / str(item.mod_id)
                     / entry.relative_path
                 )
-                if not source.is_file():  # pragma: no cover - materialise is called right after staging
+                if not source.is_file() or source.is_symlink():  # pragma: no cover - materialise runs right after staging
                     raise ModsError(f"staged file for {entry.mod_id} disappeared")
-                tmp = target.with_name(target.name + ".tmp")
-                try:
-                    os.link(source, tmp)
-                except OSError:
-                    shutil.copyfile(source, tmp)
-                os.replace(tmp, target)
+                _place_verified(source, target, entry)
 
         generation = Generation(
             generation_id=generation_id,
@@ -715,7 +847,7 @@ class ModManager:
             files=files,
             ids=tuple(item.mod_id for item in items),
         )
-        write_text_atomic(
+        _write_text_if_changed(
             directory / "manifest.json",
             json.dumps(generation.as_dict(), indent=2, sort_keys=True) + "\n",
             mode=0o640,
@@ -725,7 +857,7 @@ class ModManager:
     def _activate(self, lines: list[str]) -> None:
         self.paths.mods_dir.mkdir(parents=True, exist_ok=True)
         body = "".join(f"{line}\n" for line in lines)
-        write_text_atomic(self.paths.modlist, body, mode=0o640)
+        _write_text_if_changed(self.paths.modlist, body, mode=0o640)
 
     def _prune(self) -> None:
         """Delete old generations, keeping the newest ``MOD_KEEP_GENERATIONS``.

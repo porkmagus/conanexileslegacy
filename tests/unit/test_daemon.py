@@ -566,3 +566,114 @@ def test_countdown_requires_rcon(prepared, make_settings, log, fake_steam, monke
     daemon._countdown(plan, remaining=50)
     assert calls == []
     assert plan.thresholds_sent == []
+
+
+# ---------------------------------------------------------------------------
+# v1.4: restart-guard accuracy and shutdown reporting
+# ---------------------------------------------------------------------------
+from cond.errors import ModsError  # noqa: E402
+from cond.maintenance import POLICY_IMMEDIATE  # noqa: E402
+
+
+def test_planned_maintenance_stop_is_not_counted_as_a_crash(
+    prepared, make_settings, log, fake_steam, monkeypatch
+):
+    monkeypatch.setattr(daemon_module, "BACKOFF_BASE", 0.01)
+    monkeypatch.setattr(daemon_module, "BACKOFF_MAX", 0.02)
+    daemon = build_daemon(prepared, make_settings(), log, fake_steam)
+    thread = start(daemon)
+    wait_for(prepared, lambda value: value.state == State.READY.value)
+
+    def broken():
+        raise ModsError("maintenance exploded")
+
+    monkeypatch.setattr(daemon, "_prepare_mods", broken)
+    daemon._request_maintenance([REASON_MODS], due_at=daemon.timing.wall(), policy=POLICY_IMMEDIATE)
+    wait_for(
+        prepared,
+        lambda value: value.maintenance and value.maintenance.get("state") == "failed",
+        timeout=15,
+    )
+    state = wait_for(prepared, lambda value: value.state == State.READY.value, timeout=15)
+    stop(daemon, thread, paths=prepared)
+
+    assert state.crashes == 0, "a planned maintenance stop must not count as a crash"
+    assert daemon.brake.current().crashes == []
+
+
+def test_crash_recovery_refuses_to_relaunch_an_unverified_install(
+    prepared, make_settings, log, fake_steam, monkeypatch
+):
+    monkeypatch.setattr(daemon_module, "BACKOFF_BASE", 0.0)
+    monkeypatch.setattr(daemon_module, "BACKOFF_MAX", 0.0)
+    daemon = build_daemon(prepared, make_settings(), log, fake_steam)
+    monkeypatch.setattr(daemon.timing, "sleep", lambda seconds: None)
+    # The update journal says files were still being written: the install is
+    # not trustworthy and must not be relaunched by crash recovery.
+    prepared.update_journal.write_text(
+        json.dumps({"phase": "installing", "expected": "101"}), encoding="utf-8"
+    )
+    relaunches: list[str] = []
+    monkeypatch.setattr(daemon, "_launch", lambda: relaunches.append("launched"))
+
+    assert daemon._handle_crash(1) is False
+    assert relaunches == [], "crash recovery must not run a half-updated install"
+
+
+def test_planned_exit_is_consumed_exactly_once(prepared, make_settings, log, fake_steam, monkeypatch):
+    daemon = build_daemon(prepared, make_settings(), log, fake_steam)
+    daemon._planned_exit = True
+    assert daemon._consume_planned_exit() is True
+    assert daemon._consume_planned_exit() is False, "a planned exit is consumed exactly once"
+
+    daemon.config_result.game_port = 7777
+    daemon.config_result.query_port = 27015
+    daemon._planned_exit = True
+    monkeypatch.setattr(daemon_module, "Child", _StubChild)
+    daemon._launch()
+    assert daemon._planned_exit is False, "a fresh process starts a fresh exit accounting"
+    assert daemon._save_confirmed is None, "a fresh process starts a fresh save accounting"
+
+
+def test_shutdown_report_carries_an_unconfirmed_save(prepared, make_settings, log, fake_steam):
+    daemon = build_daemon(prepared, make_settings(), log, fake_steam)
+    assert daemon._stop_game("container stop") is True, "nothing was ever started"
+    # A planned stop earlier in the same run could not confirm a world save.
+    daemon._save_confirmed = False
+    assert daemon._stop_game("container stop") is False, "never claim a save that was not confirmed"
+
+
+def test_failed_query_reports_unknown_players_not_stale_counts(prepared, make_settings, log, fake_steam):
+    querier = Querier()
+    daemon = build_daemon(prepared, make_settings(health_interval=2), log, fake_steam, querier)
+    thread = start(daemon)
+    wait_for(prepared, lambda value: value.state == State.READY.value and value.players == 1)
+    querier.ok = False
+    state = wait_for(prepared, lambda value: value.health_ok is False, timeout=20)
+    assert state.players is None, "a stale player count must not be presented as current"
+    assert state.max_players is None
+    stop(daemon, thread, paths=prepared)
+
+
+class _StubChild:
+    def __init__(self, argv, env, cwd, log) -> None:
+        self.argv = argv
+        self.env = env
+        self.cwd = cwd
+        self.log = log
+        self.marker_seen = False
+
+    def start(self) -> None:
+        return None
+
+    def poll(self) -> int | None:
+        return None
+
+    def alive(self) -> bool:
+        return True
+
+    def pid(self) -> int | None:
+        return 4242
+
+    def signal_group(self, sig: int) -> None:
+        return None

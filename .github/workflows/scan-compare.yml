@@ -1,0 +1,135 @@
+name: Scan comparison (advisory)
+
+# Non-blocking comparative evidence: two image references scanned with the same
+# Trivy and the same vulnerability database, plus one pip-audit of the locked
+# Python dependencies. Nothing here builds, pushes, tags or gates a release;
+# the artifacts and the step summary are the deliverable, and every scan step
+# is advisory (exit-code 0 / continue-on-error) per the repo's evidence policy.
+#
+# The per-push advisory scan already lives in ci.yml. This job exists to
+# compare any two *published* references on demand, e.g. the released 1.3.0
+# against a freshly promoted candidate. For images that were never pushed
+# (Wine variants), run Trivy locally instead — see the build runbook.
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_ref:
+        description: "Image reference to scan as the baseline"
+        required: true
+        default: "ghcr.io/porkmagus/conanexileslegacy:1.3.0"
+        type: string
+      candidate_ref:
+        description: "Image reference to scan as the candidate"
+        required: true
+        default: "ghcr.io/porkmagus/conanexileslegacy:latest"
+        type: string
+      confirm:
+        description: 'Type "scan" to confirm'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Comparative vulnerability scan
+    if: inputs.confirm == 'scan'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Validate the image references
+        env:
+          BASELINE: ${{ inputs.baseline_ref }}
+          CANDIDATE: ${{ inputs.candidate_ref }}
+        run: |
+          set -euo pipefail
+          # Allow only registry reference characters; the scans below must not
+          # be handed arbitrary strings.
+          pattern='^[A-Za-z0-9._/:@-]+$'
+          for ref in "$BASELINE" "$CANDIDATE"; do
+            if ! printf '%s' "$ref" | grep -Eq "$pattern" || [ "${#ref}" -gt 200 ]; then
+              echo "::error::'$ref' is not a plausible image reference"
+              exit 1
+            fi
+          done
+
+      - name: Scan the baseline (JSON, advisory)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ inputs.baseline_ref }}
+          format: json
+          output: trivy-baseline.json
+          severity: CRITICAL,HIGH,MEDIUM
+          ignore-unfixed: true
+          exit-code: "0"
+
+      - name: Scan the candidate (JSON, advisory)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ inputs.candidate_ref }}
+          format: json
+          output: trivy-candidate.json
+          severity: CRITICAL,HIGH,MEDIUM
+          ignore-unfixed: true
+          exit-code: "0"
+
+      - name: Summarise the two scans (advisory)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          def findings(name):
+              data = json.loads(Path(f"trivy-{name}.json").read_text())
+              out = {}
+              for result in data.get("Results") or []:
+                  for finding in result.get("Vulnerabilities") or []:
+                      key = f"{finding.get('VulnerabilityID')} {finding.get('PkgName')}@{finding.get('InstalledVersion')}"
+                      out[key] = finding.get("Severity", "UNKNOWN")
+              return out
+
+          baseline, candidate = findings("baseline"), findings("candidate")
+          new = sorted(set(candidate) - set(baseline))
+          gone = sorted(set(baseline) - set(candidate))
+          lines = [
+              "### scan comparison (advisory; CRITICAL/HIGH/MEDIUM, fixed only)",
+              "",
+              f"- baseline findings: {len(baseline)}",
+              f"- candidate findings: {len(candidate)}",
+              f"- new in candidate: {len(new)}",
+              f"- fixed vs baseline: {len(gone)}",
+              "",
+          ]
+          lines += [f"- new: `{item}` ({candidate[item]})" for item in new]
+          lines += [f"- fixed: `{item}` ({baseline[item]})" for item in gone]
+          text = "\n".join(lines) + "\n"
+          Path("scan-comparison.md").write_text(text)
+          print(text)
+          PY
+
+      - name: Python dependency audit (advisory)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check pip-audit
+          python -m pip-audit -r src/requirements.txt
+
+      - name: Upload the comparison
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: scan-comparison
+          path: |
+            trivy-baseline.json
+            trivy-candidate.json
+            scan-comparison.md
+          retention-days: 90
+          if-no-files-found: warn

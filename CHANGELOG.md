@@ -3,6 +3,118 @@
 All notable changes to this project are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer.
 
+## Unreleased
+
+The speed/stability/efficiency pass: five workstreams integrated on
+`feat/speed-stability-pass` — supervisor/worker robustness, workshop integrity
+and startup efficiency, backup/remote/retention integrity, observability, and a
+benchmark schema plus soak instrument — plus a build/dependency audit (Agent F,
+§9 of the evidence log). Everything below is backed by new unit tests (512 →
+614 green on Python 3.12 and 3.14, 617 with Agent F's three). The evidence
+record, gate statuses and measured numbers are in
+[docs/development/speed-stability-evidence.md](docs/development/speed-stability-evidence.md);
+the one observable behaviour change is flagged in
+[docs/compatibility.md](docs/compatibility.md).
+
+### Fixed
+
+- **Planned stops no longer count as crashes.** A runtime-requested maintenance
+  stop was charged to the persisted crash brake (five failed runs could lock it
+  against the operator's own restarts) and the intended recovery relaunch was
+  dead code. Planned exits are consumed exactly once; only genuine unexpected
+  exits feed the brake.
+- **Crash recovery refuses to relaunch an unverified install** ("install is not
+  verified; not restarting") instead of crash-backoff relaunching a
+  half-updated depot.
+- **A background job escaping as `SystemExit`** (or any other non-`Exception`)
+  no longer wedges the worker forever: completion bookkeeping runs in a
+  `finally` and the escape is reported as a failed job.
+- **No silent staging leaks.** Evicted or dropped background results are logged
+  and release their prepared-mod staging copy; results pending at shutdown are
+  drained and released exactly once.
+- **`wait_idle` now means "result published"**, and a repeated
+  `stop()`/`start()` cycle no longer swallows the next submitted job.
+- **Shutdown reports unconfirmed saves honestly**: when the last stop did not
+  confirm a world save the notification carries the warning variant instead of
+  "The world was saved and confirmed." (exit code unchanged).
+- **Mod generations never reuse bytes without content proof.** A same-size
+  modified pak, a symlink target or torn bytes from an interrupted run is
+  replaced or refused (SHA-256 proof on every reuse, TOCTOU-safe hashing), no
+  mutable staging inode is ever hardlinked into an active or locked generation,
+  and symlinked `.pak` entries are never enumerated. Disk pressure mid-copy
+  keeps the previous generation with a clean error.
+- **Backup finalisation is atomic.** An ENOSPC or fsync failure can no longer
+  publish an archive without its sidecar or leave half-finalized backups, and
+  every I/O error surfaces as a proper backup error instead of a raw traceback.
+- **An interrupted restore cannot mix old and new world files**: every file is
+  staged before the first swap, and extraction is now a single streaming pass
+  (measured 0.37 s → 0.15 s on a 537 MB archive, dev-host comparative numbers).
+- **Remote retention keeps the last restorable backups**: the keep budget counts
+  only complete backups, orphan manifests are cleaned at any age, and incomplete
+  entries can no longer displace restorable ones.
+- **Remote queue failure paths no longer strand or mis-file operations:**
+  journal timeouts are retryable, failure recording is best-effort, killed
+  transfers complete after restart, read-only views never quarantine a corrupt
+  journal, and a dropped remote download leaves no partial file behind.
+- **`/metrics` survives a maintenance plan** (the whole endpoint returned 500
+  while a plan was pending or active) and reads the state file once per scrape
+  instead of twice.
+
+### Changed
+
+- **`players`/`max_players` are `null` while the A2S query fails** instead of
+  showing the last known count as current — the one observable behaviour change
+  with no opt-out. Chart gaps, not frozen lines.
+- **A warm (no-op) mod sync costs 2N hashes and one write** (was N hashes and
+  three writes): reuse is proven against freshly staged digests, and
+  `manifest.json`/`modlist.txt` are rewritten only when content changed.
+- **Retention keep-budget semantics**: only complete backups (archive +
+  manifest) fill the keep budget; mismatched archives are left untouched.
+- **Backup I/O errors are `BackupIOError(BackupError, OSError)`** — a
+  `ConanError` for the CLI and an `OSError` for callers matching errno
+  semantics.
+- **Streamed extraction** normalises scratch-tree members to 0o640 (installed
+  files were always 0o640); archives with the older manifest-first member order
+  still restore.
+- **A near-full disk refuses a backup earlier**: a post-staging reserve check
+  rejects the certain-ENOSPC case instead of failing mid-gzip.
+- **Soak tooling**: unparseable tail lines are skipped and counted
+  (`unreadable_lines`) instead of aborting a summary, and a broken teardown
+  fails the run (exit 2; invalid plan/input exits 3).
+
+### Added
+
+- **`BACKUP_LOW_PRIORITY`** (opt-in, default `false`): runs the external `age`
+  encrypt/decrypt helper under `nice`/`ionice` where available. The runtime is
+  never reniced (priority would be inherited by the game child); whole-service
+  deprioritisation is documented as cgroup `CPUWeight`/`IOWeight`.
+- **Machine-readable benchmark reports** (`tools/bench-schema.json`): pinned
+  provenance/host/workload blocks, per-series summaries with a justified
+  percentile policy (p95 only at ≥ 20 samples, p99 only at ≥ 100, keys absent
+  otherwise) and baseline-comparison verdicts via `tools/bench.py --baseline`,
+  `--cache-state` and `--validate-report`.
+- **Soak reports and an owner runbook** (`tools/soak.py`): ready fractions
+  excluding and including declared planned downtime, crash/memory/cycle/teardown
+  fields, `--teardown-cmd`, `--record-event`, `--report-out` and
+  `--emit-runbook`.
+- **Reproducible backup-pipeline benchmark** (`tools/bench_backup.py`).
+- **Engine/Wine research record** with tick-rate and variant-qualification
+  measurement protocols (`docs/development/engine-wine-research.md`).
+- **On-demand comparative image scans** (`.github/workflows/scan-compare.yml`,
+  dispatch-only and non-blocking): Trivy scans of any two published image refs
+  with a new/fixed-CVE diff in the run summary plus one pip-audit; nothing is
+  built, pushed or gated. `wine-variants.yml` lost its stale branch trigger and
+  now reaches shell only through `env:` values.
+
+### Security
+
+- **All 31 code-scanning alerts are dispositioned** (29 fixed on 2026-12-12 —
+  22 by the Dockerfile's `apt-get upgrade` build, 7 by the pebble removal — and
+  2 dismissed `won't fix` with evidence; see
+  [the evidence log](docs/development/speed-stability-evidence.md) §9). All
+  eight `src/requirements.txt` pins are current and every `--hash` matches the
+  published wheel.
+
 ## 1.3.0 — Unreleased
 
 Modern runtime, portability and operational maturity. Nothing in the default

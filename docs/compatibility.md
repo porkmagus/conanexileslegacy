@@ -44,7 +44,7 @@ platform.
 | Arbitrary nested `Saved` within the walk bound | implemented, ambiguous trees refused |
 | Named hosting-provider export formats | **not claimed** — only if the files match a shape above |
 | Enhanced / public-branch world | rejected by branch/app evidence |
-| A conand backup archive | unchanged restore path, v1.0/v1.1/v1.2 archives still valid |
+| A conand backup archive | unchanged restore path; v1.0/v1.1/v1.2/v1.3 archives all restore unchanged |
 | A conand server bundle | schema 1 |
 
 ## Mods
@@ -57,6 +57,29 @@ platform.
 | Rollback to a retained generation | unit-tested; native load is a client gate |
 | Exact bytes for an unretained historic item | not promised by Steam; reported as unavailable |
 | Large pack (20/40/60 items) | synthetic fixture only; native scale is a gate |
+
+## Compatibility notes — speed/stability/efficiency pass (unreleased)
+
+Additive by default; one observable behaviour change is flagged below.
+
+* **Backup archives: v1.0–v1.3 archives restore unchanged.** Format, manifest
+  schema 1, sidecar content and permissions (0o600/0o640) are unchanged, and
+  archives with the older manifest-first member order still restore — pinned by
+  tests.
+* **RemoteOp journal: additive fields only.** The upload journal now records
+  `build` and `mod_ids` at enqueue time; journals written by earlier versions
+  still load, and the facts fall back to reading the archive.
+* **New env var `BACKUP_LOW_PRIORITY`** (opt-in, default `false`): runs the
+  external `age` encrypt/decrypt helper under `nice`/`ionice` when those tools
+  exist. No other runtime variable, default, CLI behaviour, exit code, JSON
+  shape or volume-layout contract changed.
+* **Status keys: additive only.** Nothing was removed or renamed; the existing
+  `loop_lag` and `worker` fields are unchanged.
+* **Behaviour change (the one observable change):** `players`/`max_players` in
+  status output are `null` (unknown) while the A2S query is failing, instead of
+  showing the last known count as current. The keys were always nullable;
+  consumers charting player counts will now see gaps rather than a frozen
+  number.
 
 ## What must be proven on a native host
 

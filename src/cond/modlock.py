@@ -323,6 +323,11 @@ def verify_generation(paths: Paths, generation_id: str, *, hash_files: bool = Tr
         )
     for item in files:
         path = directory / str(item.mod_id) / item.relative_path
+        if path.is_symlink():
+            raise ModsError(
+                f"generation {generation_id} entry {item.relative_path} is not a regular file",
+                hint="a linked entry is not retained pak content; re-apply the mods instead",
+            )
         if not path.is_file():
             raise ModsError(f"generation {generation_id} is missing {item.relative_path}")
         if path.stat().st_size != item.size:
