@@ -75,3 +75,62 @@ def test_base_label_check_matches_and_detects_drift() -> None:
     assert check.verify(drifted)
     floating = good.replace(f"@{digest}", "")
     assert check.verify(floating)
+
+
+def test_base_label_check_requires_in_stage_redeclaration() -> None:
+    # A global ARG is only in scope for FROM until it is redeclared inside the
+    # stage; without the redeclaration the label silently expands to empty.
+    check = _load("check_base_labels")
+    digest = "sha256:" + "a" * 64
+    text = (
+        f"ARG UBUNTU_IMAGE=ubuntu:26.04@{digest}\n"
+        "ARG BASE_NAME=ubuntu:26.04\n"
+        f"ARG BASE_DIGEST={digest}\n"
+        "FROM ubuntu:26.04 AS runtime\n"
+        'LABEL org.opencontainers.image.base.name="docker.io/library/${BASE_NAME}" \\\n'
+        '      org.opencontainers.image.base.digest="${BASE_DIGEST}"\n'
+    )
+    problems = check.verify(text)
+    assert sum("redeclared" in problem for problem in problems) == 2
+
+
+def test_inner_inventory_parses_rows_without_docker() -> None:
+    inventory = _load("image_inventory")
+    rows = (
+        "os\tUbuntu 26.04.1 LTS\t26.04\n"
+        "python\tPython 3.14.4\n"
+        "wine\twine-10.0\n"
+        "age\t1.2.1\n"
+        "pkg\twine\t10.0~repack-12ubuntu1\tamd64\t1024\n"
+        "pkg\tbroken\t1.0\tamd64\tnot-a-number\n"
+        "du\t/opt/conand/venv\t2500\n"
+        "absent\t/root/.cache\n"
+        "venv\tboto3\t1.44.23\n"
+    )
+    original = inventory._docker
+    inventory._docker = lambda args, *, stdin=None: rows  # type: ignore[assignment]
+    try:
+        result = inventory.inner_inventory("ignored-image")
+    finally:
+        inventory._docker = original  # type: ignore[assignment]
+    assert result["os"] == "Ubuntu 26.04.1 LTS"
+    assert result["version_id"] == "26.04"
+    assert result["wine"] == "wine-10.0"
+    assert result["packages"][0]["name"] == "wine"
+    assert result["packages"][1]["installed_kb"] == 0
+    assert result["du"] == {"/opt/conand/venv": 2500 * 1024}
+    assert result["absent"] == ["/root/.cache"]
+    assert result["venv"] == [{"name": "boto3", "version": "1.44.23"}]
+
+
+def test_layer_rows_use_the_same_size_parser() -> None:
+    inventory = _load("image_inventory")
+    history = "2.6GB\tRUN apt-get install\n0B\tCMD [\"serve\"]\n"
+    original = inventory._docker
+    inventory._docker = lambda args, *, stdin=None: history  # type: ignore[assignment]
+    try:
+        rows = inventory.layer_rows("ignored-image")
+    finally:
+        inventory._docker = original  # type: ignore[assignment]
+    assert [row["size_bytes"] for row in rows] == [2_600_000_000, 0]
+    assert rows[0]["created_by"] == "RUN apt-get install"
