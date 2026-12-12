@@ -63,6 +63,13 @@ jobs:
       - name: Workflow structure
         run: python3 tools/check_workflows.py
 
+      - name: Python dependency audit (advisory)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check pip-audit
+          python -m pip-audit -r src/requirements.txt
+
       - name: No secrets or build output committed
         run: |
           set -euo pipefail
