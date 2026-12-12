@@ -51,6 +51,7 @@ runtime has no fresh player sample. Check `conand_player_data_age_seconds` and
 | `conand_a2s_latency_seconds` | gauge | Duration of the last A2S query |
 | `conand_a2s_checked_age_seconds` | gauge | Age of the last A2S query |
 | `conand_players` / `conand_players_max` | gauge | Last A2S player count / cap (omitted when unknown) |
+| `loop_lag` (state field) | observation | Seconds the last supervision iteration took, excluding sleep. Near zero during a backup or Steam outage means the background split is working |
 | `conand_player_data_age_seconds` | gauge | Age of the player count |
 | `conand_recent_crashes` | gauge | Crashes inside the 30-minute crash window |
 | `conand_next_restart_timestamp_seconds` | gauge | Next scheduled restart, Unix seconds |

@@ -59,6 +59,7 @@ else's gameplay values.
 | `BACKUP_ENABLED` | `true` | boolean | Scheduled world backups |
 | `BACKUP_INTERVAL` | `21600` | 300–2592000 | Seconds between backups (default 6 h) |
 | `BACKUP_RETENTION` | `7` | 1–365 | Archives kept in `/backups` |
+| `BACKUP_COMPRESSION_LEVEL` | `9` | 1–9 | gzip level for new archives. 9 is the existing format; lower levels trade a larger archive for less CPU during a backup (see [performance.md](performance.md#gzip-level-on-a-32-mib-mixed-entropy-world)) |
 | `RESTART_SCHEDULE` | *(unset)* | `HH:MM`, comma-separated | Local daily restart times; unset or empty disables scheduling |
 | `RESTART_DAYS` | all | `mon`…`sun` or `1`–`7` | Weekdays for the schedule |
 | `MAINTENANCE_WARN_MINUTES` | `15,5,1` | descending minutes, or empty | RCON countdown thresholds; announcements need RCON |

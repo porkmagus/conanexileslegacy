@@ -328,7 +328,7 @@ More: [docs/troubleshooting.md](docs/troubleshooting.md).
 | [Documentation map](docs/index.md) | [Configuration](docs/configuration.md) | [Mods](docs/mods.md) | [Backups](docs/backups-and-restore.md) |
 | [Architecture](docs/architecture.md) | [Security](docs/security.md) | [Mod locks](docs/mod-locks.md) | [Offsite](docs/remote-backup.md) |
 | [Portable bundles](docs/portable-bundles.md) | [Profiles](docs/profiles.md) | [Operator CLI](docs/operations-cli.md) | [Migration](docs/migration.md) |
-| [Compatibility](docs/compatibility.md) | [Benchmarks](docs/benchmarks.md) | [Release checklist](docs/release-checklist.md) | [Troubleshooting](docs/troubleshooting.md) |
+| [Compatibility](docs/compatibility.md) | [Benchmarks](docs/benchmarks.md) · [Performance](docs/performance.md) | [Release checklist](docs/release-checklist.md) | [Troubleshooting](docs/troubleshooting.md) |
 
 Development evidence, the v1.3 handoff and design history:
 [docs/development/](docs/development/).

@@ -189,7 +189,18 @@ Steam client session inside the container.
 | `cond/a2s.py` | A2S query (readiness and player counts) |
 | `cond/rcon.py` | Source RCON client (broadcast only) |
 | `cond/daemon.py` | state machine, process supervision, signals, the single maintenance owner |
+| `cond/jobs.py` | one background worker (single-flight, bounded results) for non-lifecycle work |
 | `cond/cli.py` | operator commands and the healthcheck entry point |
+
+## Background work
+
+Steam metadata checks, Workshop change checks and scheduled backups run on one
+background worker (`cond/jobs.py`): a single thread, one job at a time, a bounded
+result queue. The worker never changes the game process, the active generation,
+the plan or the state machine — it returns a value and the supervisor validates
+and applies it. SteamCMD calls are serialised with the update path by one lock;
+backups keep their own file lock. Shutdown waits briefly for a running backup and
+then proceeds. See [performance.md](performance.md) for the measurements.
 
 ## Maintenance and events
 

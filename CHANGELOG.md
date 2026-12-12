@@ -60,6 +60,22 @@ volumes and CLI contracts are unchanged.
 - **Dependabot** watches base image, pip and actions weekly.
 - CI records a runtime inventory for the candidate and the 24.04 control.
 
+### Performance
+
+- Steam build checks, Workshop change checks and scheduled backups now run on a
+  single-flight background worker. The supervision loop keeps answering health,
+  crash, countdown and shutdown work while they run; the worker never changes
+  lifecycle state.
+- A changed manual mod set is downloaded and hashed **once**: the check retains
+  the prepared candidate and maintenance activates those bytes, instead of
+  staging the same pack twice.
+- New optional `BACKUP_COMPRESSION_LEVEL` (1–9, default 9). On a 32 MiB
+  mixed-entropy fixture, level 1 used 18.6% less CPU for 0.4% more bytes; the
+  default is unchanged because the tradeoff is data-dependent.
+- `conand status --json` reports `loop_lag` and `worker` (additive fields), and
+  optional Compose profiles for dedicated, shared and constrained hosts live in
+  `examples/resource-profiles/`.
+
 ### Verification
 
 - 491 unit tests (78 feature tests + 3 tool tests), `ruff`, `compileall`,

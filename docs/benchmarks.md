@@ -15,9 +15,15 @@ tools/bench.py --phase modlock --items 60 --trials 5
 
 | Phase | What it does |
 | --- | --- |
-| `backup-create` | Creates a synthetic world (`--size-mb` repetitions of a 1 MiB blob), then snapshots it into an archive `--trials` times |
+| `backup-create` | Creates a synthetic world (`--size-mb`), then snapshots it into an archive `--trials` times |
 | `restore` | Restores that archive into fresh volumes `--trials` times |
 | `modlock-and-compare` | Builds `--items` synthetic paks, takes a lock and compares it |
+| `compression` | Same world at gzip levels 1/3/6/9: median time, bytes, ratio vs level 9 |
+| `worker` | Schedules a 0.25 s background job and measures submit/poll latency |
+
+`--entropy mixed` (default) inserts random pages alongside repetitive ones so
+compression behaves closer to a real database; `--entropy compressible` keeps the
+old, highly compressible fixture. Report both if you compare levels.
 
 Each phase reports every sample plus `median`, `min`, `max`, `samples`, the
 world size and (for mods) the pak count. The document also records the

@@ -23,6 +23,7 @@ Start from the question you have, not from the file tree.
 | Start from a profile, or preview config changes | [profiles.md](profiles.md) |
 | Measure backups, restores or a soak run | [benchmarks.md](benchmarks.md) |
 | Check what is supported and what is not | [compatibility.md](compatibility.md) |
+| Understand the performance work | [performance.md](performance.md) · [evidence](development/performance-evidence.md) |
 | Fix something that is broken | [troubleshooting.md](troubleshooting.md) |
 | Harden a public deployment | [security.md](security.md) |
 | Understand how the container works | [architecture.md](architecture.md) |
@@ -60,6 +61,7 @@ Start from the question you have, not from the file tree.
 | [mod-locks.md](mod-locks.md) | Lockfile format, pinned mode, rollback, retention |
 | [profiles.md](profiles.md) | Profiles, `config validate`, `config diff`, the wizard |
 | [benchmarks.md](benchmarks.md) | Synthetic benchmarks, soak harness, resource limits |
+| [performance.md](performance.md) | Background worker, compression tradeoffs, resource profiles |
 | [compatibility.md](compatibility.md) | Supported vs unverified platforms, clients and sources |
 | [development/progress.md](development/progress.md) | Build history and decisions |
 | [development/launch-readiness.md](development/launch-readiness.md) | Independent-launch audit: changes, gap analysis, evidence |
