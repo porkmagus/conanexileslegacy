@@ -1,7 +1,7 @@
 # Conan Exiles Legacy — paste-ready Portainer stack (Docker Standalone only).
 # Setup steps are in the README, under "Portainer".
 #
-# `latest` is the moving release tag. Pin a version tag such as :1.1.0 for a
+# `latest` is the moving release tag. Pin a version tag such as :1.2.0 for a
 # reproducible deployment, or keep :latest to follow releases automatically.
 #
 # Do not publish port 25575 unless you have enabled RCON with a strong password
