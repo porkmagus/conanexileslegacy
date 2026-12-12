@@ -52,6 +52,22 @@ jobs:
             --entrypoint bash "conanexileslegacy:variant-${{ matrix.name }}" \
             /tools/wine_prefix_smoke.sh
 
+      - name: SteamCMD 32-bit bootstrap works in this variant
+        run: |
+          set -euo pipefail
+          for attempt in 1 2; do
+            if timeout 300 docker run --rm --platform linux/amd64 \
+                 --entrypoint /opt/steamcmd/steamcmd.sh \
+                 "conanexileslegacy:variant-${{ matrix.name }}" +quit; then
+              echo "steamcmd bootstrap ok"
+              exit 0
+            fi
+            echo "steamcmd attempt $attempt failed; retrying"
+            sleep 5
+          done
+          echo "steamcmd did not complete +quit" >&2
+          exit 1
+
       - name: Measure the variant
         run: |
           set -euo pipefail

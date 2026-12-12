@@ -83,9 +83,10 @@ ARG STEAMCMD_URL=https://steamcdn-a.akamaihd.net/client/steamcmd_linux.tar.gz
 # Wine selection. The default is the distribution's security-maintained build
 # with 32-bit Wine installed (the v1.2 behaviour). Both alternatives are
 # experimental and are not the default:
-#   WINE32=0      omit wine32:i386 (Wine 10's amd64 package carries the 32-bit PE
-#                 side, so a win64 prefix may not need it; saves ~568 MB but is
-#                 unqualified for the real game)
+#   WINE32=0      omit wine32:i386. Measured: 1.903 GB vs 2.682 GB (saves
+#                 779 MB) because it also drops the i386 dependency set; a win64
+#                 prefix and `wine cmd` work without it, but the real game is
+#                 unqualified, so this is not the default.
 #   WINE_FLAVOR=winehq  use WineHQ stable from its signed repository (resolute,
 #                 amd64-only). Measured installed size is larger than the distro
 #                 package, so it is not selected.

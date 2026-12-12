@@ -238,8 +238,30 @@ jobs:
             docker run --rm --platform linux/amd64 \
               -e ADMIN_PASSWORD=ci-password-1 \
               --entrypoint conand "$IMAGE" $command > /tmp/out.json || true
-            python3 -c "import json,sys; data=json.load(open('/tmp/out.json')); print('json keys:', sorted(data)[:8])"
+            python3 - <<'PY'
+          import json
+          data = json.load(open("/tmp/out.json"))
+          if isinstance(data, list):
+              print("json list, entries:", len(data))
+          else:
+              print("json keys:", sorted(data)[:8])
+          PY
           done
+
+      - name: SteamCMD 32-bit bootstrap works
+        run: |
+          set -euo pipefail
+          for attempt in 1 2; do
+            if timeout 300 docker run --rm --platform linux/amd64 \
+                 --entrypoint /opt/steamcmd/steamcmd.sh "$IMAGE" +quit; then
+              echo "steamcmd bootstrap ok"
+              exit 0
+            fi
+            echo "steamcmd attempt $attempt failed; retrying"
+            sleep 5
+          done
+          echo "steamcmd did not complete +quit" >&2
+          exit 1
 
       - name: Runtime dependencies and age are present in the image
         run: |

@@ -87,10 +87,11 @@ than to the Dockerfile.
 The two Wine experiments are built and measured by the separate
 `Wine variants (experimental)` workflow:
 
-| Variant | Build argument | Purpose |
-| --- | --- | --- |
-| slim | `--build-arg WINE32=0` | omit `wine32:i386`; ~568 MB smaller, unqualified for the game |
-| winehq | `--build-arg WINE_FLAVOR=winehq` | WineHQ stable from its signed repository; measured larger, not selected |
+| Variant | Build argument | Measured size | Purpose |
+| --- | --- | --- | --- |
+| default | — | 2.682 GB | the supported build |
+| slim | `--build-arg WINE32=0` | **1.903 GB** (−779 MB) | omit `wine32:i386`; Wine prefix + `wine cmd` pass, game unqualified |
+| winehq | `--build-arg WINE_FLAVOR=winehq` | **2.413 GB** (−269 MB) | WineHQ stable 11; larger than slim, not selected |
 
 Both run `tools/wine_prefix_smoke.sh` inside the image (create a win64 prefix,
 run `wine cmd /c echo`). That is a Wine-level check, **not** a game test: the
