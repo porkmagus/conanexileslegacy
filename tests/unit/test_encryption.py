@@ -135,6 +135,75 @@ def test_existing_destination_is_not_overwritten(tmp_path):
         cipher(recipient).encrypt(source, destination)
     assert destination.read_bytes() == b"keep me"
 
+# --------------------------------------------------------------------------
+# Agent D: opt-in low-priority helper processes (BACKUP_LOW_PRIORITY)
+# --------------------------------------------------------------------------
+def low_priority_cipher(recipient: str, identity: Path, enabled: bool) -> AgeCipher:
+    settings = EncryptionSettings(enabled=True, recipient=recipient, identity_file=str(identity))
+    object.__setattr__(settings, "low_priority", enabled)
+    return AgeCipher(settings, _log())
+
+def fake_age(monkeypatch, tmp_path):
+    """Replace run_command with a recorder that writes the requested output."""
+    from cond.fsutil import CommandResult
+
+    captured: dict[str, list[str]] = {}
+
+    def run(argv, **_kwargs):
+        captured["argv"] = list(argv)
+        output = Path(argv[list(argv).index("--output") + 1])
+        output.write_bytes(b"age-encryption.org/v1\n")
+        return CommandResult(argv=list(argv), returncode=0, output="")
+
+    monkeypatch.setattr("cond.encryption.run_command", run)
+    return captured
+
+def test_low_priority_knob_wraps_the_age_child_with_nice(tmp_path, monkeypatch):
+    key, recipient = make_key(tmp_path)
+    source = tmp_path / "a.bin"
+    source.write_bytes(b"x")
+    monkeypatch.setattr("cond.encryption.shutil.which", lambda name: f"/usr/bin/{name}")
+    captured = fake_age(monkeypatch, tmp_path)
+    low_priority_cipher(recipient, key, True).encrypt(source, tmp_path / "a.age")
+    argv = captured["argv"]
+    assert argv[:6] == ["nice", "-n", "19", "ionice", "-c", "3"]
+    assert "--encrypt" in argv and str(source) == argv[-1]
+    assert argv[6] == "age"
+
+def test_priority_wrapping_is_off_by_default(tmp_path, monkeypatch):
+    key, recipient = make_key(tmp_path)
+    source = tmp_path / "a.bin"
+    source.write_bytes(b"x")
+    monkeypatch.setattr("cond.encryption.shutil.which", lambda name: f"/usr/bin/{name}")
+    captured = fake_age(monkeypatch, tmp_path)
+    low_priority_cipher(recipient, key, False).encrypt(source, tmp_path / "a.age")
+    assert captured["argv"][0] == "age"
+
+def test_missing_priority_tools_never_block_the_encryption(tmp_path, monkeypatch):
+    key, recipient = make_key(tmp_path)
+    source = tmp_path / "a.bin"
+    source.write_bytes(b"x")
+
+    def which(name):
+        return "/usr/bin/age" if name == "age" else None
+
+    monkeypatch.setattr("cond.encryption.shutil.which", which)
+    captured = fake_age(monkeypatch, tmp_path)
+    low_priority_cipher(recipient, key, True).encrypt(source, tmp_path / "a.age")
+    assert captured["argv"][0] == "age"
+
+def test_the_knob_is_read_from_the_environment():
+    from cond.envcfg import load_settings
+
+    base = {"ADMIN_PASSWORD": "admin-secret-1"}
+    plain = load_settings(base)
+    assert plain.backup_low_priority is False
+    assert getattr(plain.encryption, "low_priority", False) is False
+
+    opted = load_settings({**base, "BACKUP_LOW_PRIORITY": "true"})
+    assert opted.backup_low_priority is True
+    assert getattr(opted.encryption, "low_priority", False) is True
+
 
 def _log():
     import io

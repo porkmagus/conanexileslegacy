@@ -910,6 +910,16 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
             "QUERY_PORT must not be GAME_PORT+1: that UDP port is the server-list pinger"
         )
 
+    # ---- Agent D (backup/storage): my own reader block ------------------
+    # BACKUP_LOW_PRIORITY=true wraps the external age encrypt/decrypt helper
+    # in nice/ionice when those tools exist. Kernel caveats (documented in
+    # cond.encryption): nice (setpriority(2)) and ioprio are inherited by
+    # child processes and cannot be raised back without privileges, so the
+    # runtime process itself - and any Wine/game child it spawns later - is
+    # deliberately never reniced; only the short-lived helper child is.
+    settings.backup_low_priority = reader.flag("BACKUP_LOW_PRIORITY", False)
+    object.__setattr__(settings.encryption, "low_priority", settings.backup_low_priority)
+
     if reader.errors:
         raise ConfigError(
             "invalid configuration:\n  - " + "\n  - ".join(reader.errors),

@@ -15,6 +15,24 @@ Rules that the rest of the runtime relies on:
   restore path, so an upload-only host never needs it.
 * Ciphertext is checked for the age header before a restore attempts to decrypt
   it, so a truncated or foreign object fails with a precise message.
+
+Low-priority helpers (opt-in)
+-----------------------------
+With ``BACKUP_LOW_PRIORITY`` set, the external ``age`` child is launched
+through ``nice -n 19`` and ``ionice -c 3`` when those tools exist. The kernel
+caveats are real and deliberate:
+
+* ``setpriority(2)`` and ``ioprio_set(2)`` are inherited across ``fork``/``exec``
+  and cannot be raised back without ``CAP_SYS_NICE``, so the *runtime process
+  itself* is never reniced - the Wine/game child it spawns would inherit the
+  lowered priority forever. Only short-lived helper children are wrapped.
+* In-process gzip, SHA-256 and the upload loop cannot be deprioritised per
+  thread (Linux nice is a per-thread-group attribute); leaving them at normal
+  priority is the safe choice. For whole-service prioritisation use cgroup v2
+  ``CPUWeight``/``IOWeight`` on the conand systemd slice with the game in its
+  own slice - that is the supported mechanism, not ``nice``.
+* No privilege is ever used or required: a missing ``nice``/``ionice`` simply
+  means the helper runs at normal priority (logged once).
 """
 
 from __future__ import annotations
@@ -106,6 +124,25 @@ class AgeCipher:
     def info(self) -> CipherInfo:
         return CipherInfo(scheme="age-x25519", recipient=self.settings.recipient)
 
+    # ---- priority -------------------------------------------------------
+    def _priority_prefix(self) -> list[str]:
+        """Opt-in nice/ionice wrappers for the helper child (see the module
+        docstring for why the runtime process itself is never reniced)."""
+        if not getattr(self.settings, "low_priority", False):
+            return []
+        prefix: list[str] = []
+        if shutil.which("nice"):
+            prefix += ["nice", "-n", "19"]
+        if shutil.which("ionice"):
+            prefix += ["ionice", "-c", "3"]
+        if not prefix:
+            self.log.warn(
+                "BACKUP_LOW_PRIORITY is set but nice/ionice are not installed; the helper runs at normal priority"
+            )
+        else:
+            self.log.debug("running the age helper at low priority", wrappers=len(prefix) // 2)
+        return prefix
+
     # ---- operations -----------------------------------------------------
     def encrypt(self, source: Path, destination: Path) -> Path:
         """Encrypt ``source`` into ``destination`` (must not already exist)."""
@@ -120,6 +157,7 @@ class AgeCipher:
         _unlink_quiet(temporary)
         result = run_command(
             [
+                *self._priority_prefix(),
                 self._binary,
                 "--encrypt",
                 "--recipient",
@@ -179,6 +217,7 @@ class AgeCipher:
         temporary = destination.with_name(f".{destination.name}.part")
         result = run_command(
             [
+                *self._priority_prefix(),
                 self._binary,
                 "--decrypt",
                 "--identity",
