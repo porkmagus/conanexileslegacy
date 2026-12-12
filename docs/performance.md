@@ -40,6 +40,38 @@ Two extra guards make this safe:
   selection/build change, after six hours, on a missing directory, or if
   activation fails (then the normal path re-downloads).
 
+## Native reference: cold and warm starts
+
+On the acceptance host (`server2`, i5-4570T 4 vCPU / 15 GiB / SATA SSD, Ubuntu
+26.04) a cold start on empty volumes reached the query port in **3m59s**, while
+a warm restart of the same stack was ready in **64s** (published `1.3.0` image,
+game build 24269196, 0 players, 2026-12-12). Warm reuses the verified install
+and skips branch resolution (48s), SteamCMD depot install and verify (86s) and
+INI generation (7s) entirely; its game boot is 59s against 89s on first boot
+(the first boot runs one-time settings migrations). A clean stop takes
+**9–11s** including a confirmed world save. Treat 64s as the warm-restart
+expectation on a comparable host; slower disks and larger worlds stretch the
+world-load phase. These are the published-image reference numbers, not a
+before/after pair for this pass's code — see
+[the pass evidence log](development/speed-stability-evidence.md).
+
+## Mod sync work counts
+
+Mod-sync cost is pinned by operation counters (content-hash passes, byte copies,
+atomic writes) rather than wall-clock, and the formulas are regression-checked
+in CI. For N managed single-pak items:
+
+* first activation: N content hashes and N digest-verified copies (one read pass
+  each). Bytes are copied into a generation, never hardlinked from staging.
+* warm, unchanged re-sync: **2N hashes, zero copies, one state write** —
+  `manifest.json` and `modlist.txt` are rewritten only when content changed.
+* a same-size corrupted pak in the active generation is repaired in one copy.
+
+The 2N warm hash count is deliberate: the second pass proves the bytes already
+in the generation match the freshly staged digests — metadata is a hint, never
+authorization to reuse a file. Expect the warm mod poll to cost two hash reads
+per pak file and almost no writes.
+
 ## Measured, synthetic (2026-12-12, macOS arm64 dev host)
 
 These are runtime-work measurements from `tools/bench.py`, not game results.
@@ -72,6 +104,18 @@ data-dependent, so **the default stays 9** and `BACKUP_COMPRESSION_LEVEL` is the
 operator's lever. The archive format, manifest, checksums and restore path are
 unchanged.
 
+### Backup I/O priority (opt-in)
+
+`BACKUP_LOW_PRIORITY=true` runs the external `age` encrypt/decrypt helper under
+`nice -n 19` and `ionice -c 3` when those tools exist (absent tools mean a plain
+command and one warning — never an error, never privileges). The runtime itself
+is deliberately never reniced: nice is inherited across fork/exec and cannot be
+raised back without privilege, so the Wine/game child would keep the lowered
+priority permanently. In-process gzip, hashing and upload cannot be
+deprioritised per thread. For whole-service deprioritisation use cgroup v2
+`CPUWeight`/`IOWeight` — a systemd slice with the game in its own slice is the
+supported mechanism. Default is `false`.
+
 ## What was deliberately not changed
 
 * **Wine / WineHQ / slim image.** The 779 MB `WINE32=0` saving is a packaging
@@ -94,8 +138,18 @@ unchanged.
 | `worker` | `{busy, job, pending, completed, failed}` |
 
 `loop_lag` is the number to watch during a backup or a Steam outage: if it stays
-near zero while `worker.busy` is true, the split is working. Metrics scraping is
-unchanged and still optional.
+near zero while `worker.busy` is true, the split is working.
+
+Metrics scraping stays optional and cheap, but know where the cost lives. One
+`collect()` + render costs ~118 µs median at 0 archives (macOS arm64 synthetic,
+comparative only) and the state file is read once per scrape. The part that
+grows is the backups-directory walk: ~2 ms per scrape at 500 archives, linear in
+retention. At 15–30 s scrape intervals that is harmless; if retention reaches the
+thousands, prefer a slower scrape interval over expecting it to be free. While
+the A2S query fails, `players`/`max_players` are `null` (unknown), not the last
+stale count — chart gaps, not frozen lines. The scrape itself no longer fails
+while a maintenance plan exists (it returned 500 for the whole
+pending/active-maintenance window before).
 
 ## Compose resource profiles
 
@@ -117,4 +171,8 @@ userspace change to a different kernel.
 
 Native game measurements (A2S latency, CPU/RSS of the game, real tick data if a
 verified counter exists) remain **NOT RUN**; the runbook is in
-[performance-evidence.md](development/performance-evidence.md).
+[performance-evidence.md](development/performance-evidence.md). What the
+speed/stability/efficiency pass changed, its gate statuses, measured numbers and
+rejected experiments are recorded in
+[speed-stability-evidence.md](development/speed-stability-evidence.md); the
+benchmark methodology is in [benchmarks.md](benchmarks.md).
