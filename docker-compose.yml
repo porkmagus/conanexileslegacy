@@ -51,6 +51,13 @@
 #
 # To build the runtime from source instead of pulling the image:
 #   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+#
+# Upgrading from a `.env`-based deployment? Nothing is lost: values in an
+# existing `.env` still reach the settings that are active below. If that `.env`
+# also carries presence-sensitive settings (MOD_IDS, MOD_COLLECTION_ID, RCON,
+# metrics, remote storage…), uncomment the two `env_file` lines in the service
+# to keep injecting the whole file exactly as before. See
+# docs/configuration.md#migrating-from-a-env-based-deployment.
 name: conanexileslegacy
 
 services:
@@ -64,6 +71,12 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+
+    # Legacy `.env` deployments only. Uncommenting these two lines injects the
+    # whole file as environment, which is how every setting used to arrive.
+    # An explicit value under `environment:` still wins over an `env_file` one.
+    # env_file:
+    #   - .env
 
     environment:
       # =====================================================================

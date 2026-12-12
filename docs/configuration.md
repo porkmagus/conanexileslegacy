@@ -27,6 +27,39 @@ secret alternatives, RCON, metrics — are written as **commented** lines on
 purpose. Uncommenting one opts in; leaving it commented leaves your volume
 alone. `tools/check_compose_settings.py` fails CI if that ever drifts.
 
+### Migrating from a `.env`-based deployment
+
+Earlier versions shipped `env_file: .env`, so the whole `.env` was injected as
+environment. Nothing breaks, but the two styles cover different things:
+
+* **Values for settings that are active in `docker-compose.yml`** (server name,
+  ports, backups, timeouts, crash recovery, …) still arrive from `.env`, because
+  Compose loads `.env` for interpolation. Those lines are `${NAME:-default}`, so
+  an existing value wins over the default and an explicit value in the file wins
+  over both.
+* **Presence-sensitive settings** (`MOD_IDS`, `MOD_COLLECTION_ID`, `MOD_LOCK_FILE`,
+  `RCON_*`, `METRICS_*`, remote storage, gameplay overrides) are *commented* in
+  the canonical file, so an `.env` no longer injects them by itself.
+
+To keep an existing `.env` fully in charge — the exact previous behaviour with no
+rewriting — uncomment the two lines in the service:
+
+```yaml
+    env_file:
+      - .env
+```
+
+Then `docker compose config` shows the combined environment and you can delete
+each variable from `.env` as you move it into the stack file. Precedence with
+both in play: an explicit value under `environment:` beats an `env_file` value,
+and an `env_file` value beats a `${NAME:-default}` fallback. This is the only
+supported migration path and it uses no feature newer than Compose v2.0.
+
+A failure you may see while migrating: `required variable ADMIN_PASSWORD is
+missing a value`. That is the required-password interpolation doing its job — an
+empty `ADMIN_PASSWORD=` counts as unset, so set a real value (8+ characters,
+different from `SERVER_PASSWORD` and `RCON_PASSWORD`).
+
 ## Two rules that explain the rest
 
 1. **Presence matters.** A variable that is *absent* (commented out in `.env` or

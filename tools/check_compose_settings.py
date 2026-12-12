@@ -160,6 +160,16 @@ def check(errors: list[str]) -> None:
     if any(re.match(r"^\s{4}env_file:", line) for line in lines):
         errors.append("docker-compose.yml must not require env_file; the file has to stand alone")
 
+    # ...but the documented legacy path must still be there, commented, so an
+    # existing `.env` deployment has a supported migration.
+    if not any(re.match(r"^\s{4}#\s*env_file:", line) for line in lines) or not any(
+        re.match(r"^\s{4}#\s*-\s*\.env\s*$", line) for line in lines
+    ):
+        errors.append(
+            "the commented legacy `env_file:` + `- .env` block is missing; "
+            "existing .env deployments would have no supported migration path"
+        )
+
     for line in lines:
         stripped = line.strip()
         if stripped.startswith("#"):
