@@ -537,6 +537,9 @@ class S3Store:
         body = response["Body"]
         try:
             data = body.read(max_bytes + 1)
+        except Exception as error:
+            detail = str(error).strip().splitlines()[0][:200] if str(error).strip() else type(error).__name__
+            raise RemoteError(f"download of {key} failed: {detail}") from None
         finally:
             close = getattr(body, "close", None)
             if callable(close):
@@ -572,6 +575,20 @@ class S3Store:
                     handle.write(chunk)
                 handle.flush()
                 os.fsync(handle.fileno())
+        except RemoteError:
+            with contextlib.suppress(OSError):
+                temporary.unlink()
+            raise
+        except Exception as error:
+            # A dropped connection must be an operational error and must not
+            # leave a partial download on the volume.
+            with contextlib.suppress(OSError):
+                temporary.unlink()
+            detail = str(error).strip().splitlines()[0][:200] if str(error).strip() else type(error).__name__
+            raise RemoteError(
+                f"download of {key} failed: {detail}",
+                hint="the transfer was interrupted; retry the restore or pick another backup",
+            ) from None
         finally:
             close = getattr(body, "close", None)
             if callable(close):
